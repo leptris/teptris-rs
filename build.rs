@@ -45,8 +45,13 @@ fn main() {
         println!("cargo:rustc-link-search=native={}", dir.display());
         println!("cargo:rustc-link-lib=dylib={name}");
         // Let test binaries find the dylib at run time without
-        // requiring DYLD_LIBRARY_PATH.
-        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
+        // requiring DYLD_LIBRARY_PATH. MSVC's link.exe takes -Wl,...
+        // verbatim and fails the link (#82), and PE has no rpath — the
+        // loader searches the exe directory and PATH, which the
+        // link-search emit above already serves.
+        if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+            println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
+        }
         return;
     }
     println!("cargo:rustc-link-lib=dylib={name}");
