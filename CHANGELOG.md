@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Guard the rpath link-arg off msvc - link.exe takes -Wl verbatim ([#82](https://github.com/leptris/teptris-rs/pull/82))
+
+
 ### Added
 
 - Engine 0.3.27 rides - the crate matches the engine version
