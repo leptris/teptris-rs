@@ -45,7 +45,10 @@ jobs:
             echo "ERROR: libteptris shared library not found"
             exit 1
           fi
-          LIBDIR=$(cd "$(dirname "$LIB")" && pwd)
+          # pwd -W on windows: git-bash's pwd emits an MSYS path
+          # (/d/a/...) that the native build script cannot resolve;
+          # -W is the windows-native form, unix falls back to pwd
+          LIBDIR=$(cd "$(dirname "$LIB")" && pwd -W 2>/dev/null || pwd)
           echo "TEPTRIS_LIB_PATH=$LIBDIR" >> "$GITHUB_ENV"
           # PE has no rpath (#82): the windows loader searches PATH,
           # so the built DLL must be reachable when the tests run
