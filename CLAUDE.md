@@ -10,7 +10,7 @@ ledger/plan, live in the engine's
 
 ## Operating laws (this binding)
 
-- Version is 3-part semver (current: 0.1.5); releases are
+- Version is 3-part semver (current: 0.3.35); releases are
   release-plz-driven — a `fix:`/`feat:` commit seeds the proposal, the
   proposal PR's changelog is deduped ON the proposal branch (cliff
   regenerates from commits and duplicates hand-written Unreleased
