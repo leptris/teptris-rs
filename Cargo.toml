@@ -3,7 +3,7 @@ members = ["descriptor"]
 
 [package]
 name = "teptris"
-version = "0.3.35"
+version = "0.3.36"
 edition = "2021"
 description = "Rust bindings for libteptris — TOML 1.1 at C speed, no fallback"
 license = "MIT"

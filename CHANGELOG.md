@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Workflow_dispatch rides - a dropped push webhook must not strand a landed version
+
+
+### Other
+
+- Release v0.3.35
+
+
+### Fixed
+
 - The lib dir is a native path on windows - git-bash pwd emits MSYS paths the build script cannot resolve
 
 
