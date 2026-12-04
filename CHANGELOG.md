@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The lib dir is a native path on windows - git-bash pwd emits MSYS paths the build script cannot resolve
+
+
+### Other
+
+- Engine 0.3.34 rides - crate 0.3.35, the pin moves, and the CI gains its windows leg (msvc)
+
+
+### Fixed
+
 - Guard the rpath link-arg off msvc - link.exe takes -Wl verbatim ([#82](https://github.com/leptris/teptris-rs/pull/82))
 
 
