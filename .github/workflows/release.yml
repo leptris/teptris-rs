@@ -36,6 +36,9 @@ on:
   push:
     branches:
       - main
+  # a dropped push webhook (GitHub degraded 2026-12-03) must not
+  # strand a landed version - the same phases run by hand
+  workflow_dispatch:
 
 jobs:
   release-plz:
