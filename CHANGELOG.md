@@ -21,6 +21,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
+- Release v0.4.0
+
+- Cargo fmt after the serde removal; drop the cfg-gated mod declaration rustfmt resolved
+
+- Release v0.3.35
+
+
+### Added
+
+- Remove serde - the crate is dependency-free by owner ruling; serde users use yeptris (BREAKING)
+
+
+### Fixed
+
+- The report-only bench runs plan_tier - serde_tier is gone with the serde removal
+
+- Workflow_dispatch rides - a dropped push webhook must not strand a landed version
+
+
+### Other
+
 - Cargo fmt after the serde removal; drop the cfg-gated mod declaration rustfmt resolved
 
 - Release v0.3.35
