@@ -51,7 +51,7 @@ cargo add teptris
 * `dump_json_natural(&Value)` (0.1.2) — the host JSON view: real
   numbers, booleans, RFC 3339 datetime strings, non-finite floats as
   null. Straight into any JSON parser; the engine's fastest emit.
-* **serde** (0.1.6, default feature) — `from_str::<Config>(s)` and
+* **no serde by design** - deriving `Serialize`/`Deserialize` is a dependency, and this crate is dependency-free. Projects that want serde over TOML-family data use yeptris (the YAML sibling) or the `toml` crate.
   `to_string(&config)`: parse straight into your structs and back,
   skipping the intermediate `Value` tree. `Value`, `Table` and
   `Datetime` implement `Serialize`/`Deserialize`; datetimes follow

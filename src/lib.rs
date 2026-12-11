@@ -173,8 +173,6 @@ pub mod schema;
 #[cfg(feature = "serde")]
 pub mod serde;
 // the toml-crate convention: the entry points sit at the crate root
-#[cfg(feature = "serde")]
-pub use serde::{from_str, to_string};
 
 impl fmt::Display for Datetime {
     /// The TOML forms: `1979-05-27T07:32:00.999999+05:30` for
