@@ -170,8 +170,6 @@ impl std::error::Error for ParseError {}
 /// A non-parse binding failure (allocation, bad argument, state).
 pub mod plan;
 pub mod schema;
-#[cfg(feature = "serde")]
-pub mod serde;
 // the toml-crate convention: the entry points sit at the crate root
 
 impl fmt::Display for Datetime {
