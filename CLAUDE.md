@@ -23,6 +23,8 @@ ledger/plan, live in the engine's
 - Every release is gated by a published-crate smoke: `cargo add` from
   crates.io in a throwaway project, build against the current engine
   shared lib (TEPTRIS_LIB_PATH + DYLD_LIBRARY_PATH on macOS), parse.
-- serde support is an OPEN ledger item and an owner decision (adds a
-  dependency) — do not add it unilaterally.
+- serde: DECLINED by the owner (2026-12-06) - this crate is
+  dependency-free by contract; users who need serde use yeptris (the YAML
+  sibling). The 0.3.35 line briefly carried a default serde feature; it is
+  removed, do not reintroduce it.
 - All changes through PRs (rebase-merge); cargo test gates the merge.

@@ -13,11 +13,6 @@ links = "teptris"
 build = "build.rs"
 
 [dependencies]
-serde = { version = "1", optional = true }
-
-[features]
-default = ["serde"]
-serde = ["dep:serde"]
 
 [dev-dependencies]
 teptris-descriptor = { path = "descriptor", features = ["link"] }
@@ -31,11 +26,5 @@ name = "tier"
 harness = false
 
 [[bench]]
-name = "serde_tier"
-harness = false
-required-features = ["serde"]
-
-[[bench]]
 name = "plan_tier"
 harness = false
-required-features = ["serde"]

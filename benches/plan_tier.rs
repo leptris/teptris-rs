@@ -4,7 +4,7 @@
 //! once (untimed) and each rep pays parse + one planned walk.
 //! Report-only: the verdict lands in benchmarks/LEDGER.md, dated.
 //!
-//! Run: cargo bench --bench plan_tier --features serde
+//! Run: cargo bench --bench plan_tier
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 use teptris::plan::{Descriptor, PlanRow};
@@ -204,29 +204,23 @@ fn main() {
         },
     );
 
-    let derive_ms = bench("engine  from_str::<Doc> (serde derive)", 20, || {
-        let doc: Doc = teptris::from_str(&src).unwrap();
-        std::hint::black_box(&doc);
-    });
-
     let toml_ms = bench("toml    from_str::<Doc> (serde derive)", 20, || {
         let doc: Doc = toml::from_str(&src).unwrap();
         std::hint::black_box(&doc);
     });
 
-    println!("\nratios (vs engine serde derive)");
+    println!("\nratios (vs the toml crate's serde derive)");
     for (label, ms) in [
         ("parse floor", parse_ms),
         ("full Value", value_ms),
         ("plan full schema", plan_full_ms),
         ("plan half (4/8)", plan_half_ms),
         ("plan partial (2/8)", plan_part_ms),
-        ("serde derive", derive_ms),
+        ("toml crate derive", toml_ms),
     ] {
         println!(
-            "  {label:<20} {derive_ms:>8.2} / {ms:>8.2} = {:>5.2}x",
-            derive_ms / ms
+            "  {label:<20} {toml_ms:>8.2} / {ms:>8.2} = {:>5.2}x",
+            toml_ms / ms
         );
     }
-    println!("\nvs toml crate derive: {:.2}x", toml_ms / plan_full_ms);
 }
