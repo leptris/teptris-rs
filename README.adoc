@@ -46,19 +46,14 @@ cargo add teptris
   owned `Value` (insertion-ordered tables, all four datetime shapes
   with real `i64`/`u32` fields).
 * `dump(&Value) -> Result<String, Error>` — canonical TOML through the
-  engine's builder (the emitter stays the single source of truth).
+  engine writer's op-stream (fused: one pass, no DOM build; keys over
+  the op grammar's 255-byte cap fall back to the builder path). The
+  emitter stays the single source of formatting truth.
 * `dump_json(&Value)` — the toml-test conformance JSON (tagged values).
 * `dump_json_natural(&Value)` (0.1.2) — the host JSON view: real
   numbers, booleans, RFC 3339 datetime strings, non-finite floats as
   null. Straight into any JSON parser; the engine's fastest emit.
 * **no serde by design** - deriving `Serialize`/`Deserialize` is a dependency, and this crate is dependency-free. Projects that want serde over TOML-family data use yeptris (the YAML sibling) or the `toml` crate.
-  `to_string(&config)`: parse straight into your structs and back,
-  skipping the intermediate `Value` tree. `Value`, `Table` and
-  `Datetime` implement `Serialize`/`Deserialize`; datetimes follow
-  the `toml` crate's interchange convention (the
-  `$__toml_private_datetime` map in foreign formats, a real TOML
-  datetime on TOML output). TOML has no null — `None` is a
-  serialization error, so skip the field instead.
 * `Document` — parse / `to_toml_string` / `to_json_string` (toml-test
   conformance dialect) / `to_json_natural_string` / `to_value`.
 * `edit_scalar(&str, &str, &str) -> Result<String, Error>` (0.3.16) —
