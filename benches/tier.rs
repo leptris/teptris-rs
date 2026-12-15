@@ -1,6 +1,7 @@
 //! The rust tier: teptris-rs vs the ecosystem's TOML crate over the
 //! engine bench corpus — the last unmeasured binding tier.
-//! Comparators: `toml` (toml-rs 0.8, the standard).
+//! Comparators: `toml` (toml-rs 1.2, the toml_edit-based 1.2.x
+//! rewrite — the standard).
 //!   cargo bench --bench tier -- corpus-dir reps
 use std::fs;
 use std::path::Path;
