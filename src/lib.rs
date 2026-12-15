@@ -507,9 +507,323 @@ pub fn edit_scalar(src: &str, keypath: &str, replacement: &str) -> Result<String
     Ok(owned)
 }
 
-/// Emit a [`Value`] as canonical TOML via the engine's builder — the
-/// emitter stays the single source of formatting truth.
+// ── fused writer dump (no DOM) ──────────────────────────────────────
+//
+// The Value walk encodes the engine writer's op-stream (grammar in
+// teptris writer.c) and the C writer formats TOML in one pass — no
+// builder DOM, no emit walk, the same fused path the py/ts bindings
+// ship. TOML forbids keys after a sub-table header, so each table
+// walks its scalars before its containers. A key longer than the op
+// grammar's 255-byte cap falls back to the builder path.
+
+const W_END: u8 = 0x00;
+const W_KEY: u8 = 0x01;
+const W_STRING: u8 = 0x02;
+const W_INT: u8 = 0x03;
+const W_FLOAT: u8 = 0x04;
+const W_FALSE: u8 = 0x05;
+const W_TRUE: u8 = 0x06;
+const W_DATETIME: u8 = 0x07;
+const W_BEGIN_TABLE: u8 = 0x08;
+const W_BEGIN_ARRAY: u8 = 0x09;
+const W_BEGIN_AOT: u8 = 0x0A;
+const W_BEGIN_INLINE_TABLE: u8 = 0x0B;
+const W_CLOSE: u8 = 0x0C;
+const W_EMPTY_TABLE: u8 = 0x0D;
+const W_EMPTY_ARRAY: u8 = 0x0E;
+
+struct OpBuf {
+    p: Vec<u8>,
+}
+
+impl OpBuf {
+    fn new(cap: usize) -> OpBuf {
+        OpBuf {
+            p: Vec::with_capacity(cap),
+        }
+    }
+    #[inline]
+    fn byte(&mut self, c: u8) {
+        self.p.push(c);
+    }
+    /// Reserve once and write the op + payload with raw stores: the
+    /// per-op Vec::push/extend_from_slice capacity checks and memcpy
+    /// calls are the encoder's whole cost.
+    #[inline]
+    fn key(&mut self, k: &str) {
+        let kb = k.as_bytes();
+        self.p.reserve(2 + kb.len());
+        unsafe {
+            let l = self.p.len();
+            let dst = self.p.as_mut_ptr().add(l);
+            *dst = W_KEY;
+            *dst.add(1) = kb.len() as u8;
+            std::ptr::copy_nonoverlapping(kb.as_ptr(), dst.add(2), kb.len());
+            self.p.set_len(l + 2 + kb.len());
+        }
+    }
+    #[inline]
+    fn scalar(&mut self, v: &Value) -> bool {
+        match v {
+            Value::String(s) => {
+                let b = s.as_bytes();
+                self.p.reserve(5 + b.len());
+                unsafe {
+                    let l = self.p.len();
+                    let dst = self.p.as_mut_ptr().add(l);
+                    *dst = W_STRING;
+                    std::ptr::copy_nonoverlapping(
+                        (b.len() as u32).to_le_bytes().as_ptr(),
+                        dst.add(1),
+                        4,
+                    );
+                    std::ptr::copy_nonoverlapping(b.as_ptr(), dst.add(5), b.len());
+                    self.p.set_len(l + 5 + b.len());
+                }
+            }
+            Value::Integer(i) => {
+                self.p.reserve(9);
+                unsafe {
+                    let l = self.p.len();
+                    let dst = self.p.as_mut_ptr().add(l);
+                    *dst = W_INT;
+                    std::ptr::copy_nonoverlapping(i.to_le_bytes().as_ptr(), dst.add(1), 8);
+                    self.p.set_len(l + 9);
+                }
+            }
+            Value::Float(f) => {
+                self.p.reserve(9);
+                unsafe {
+                    let l = self.p.len();
+                    let dst = self.p.as_mut_ptr().add(l);
+                    *dst = W_FLOAT;
+                    std::ptr::copy_nonoverlapping(f.to_le_bytes().as_ptr(), dst.add(1), 8);
+                    self.p.set_len(l + 9);
+                }
+            }
+            Value::Boolean(b) => self.p.push(if *b { W_TRUE } else { W_FALSE }),
+            Value::Datetime(d) => {
+                let kind: u8 = match d.kind {
+                    DatetimeKind::Offset => ffi::TEPTRIS_DATETIME_OFFSET as u8,
+                    DatetimeKind::LocalDateTime => ffi::TEPTRIS_DATETIME_LOCAL as u8,
+                    DatetimeKind::Date => ffi::TEPTRIS_DATE_LOCAL as u8,
+                    DatetimeKind::Time => ffi::TEPTRIS_TIME_LOCAL as u8,
+                };
+                self.p.reserve(27);
+                unsafe {
+                    let l = self.p.len();
+                    let dst = self.p.as_mut_ptr().add(l);
+                    *dst = W_DATETIME;
+                    *dst.add(1) = kind;
+                    std::ptr::copy_nonoverlapping(
+                        (d.year as i64).to_le_bytes().as_ptr(),
+                        dst.add(2),
+                        8,
+                    );
+                    *dst.add(10) = d.month;
+                    *dst.add(11) = d.day;
+                    *dst.add(12) = d.hour;
+                    *dst.add(13) = d.minute;
+                    *dst.add(14) = d.second;
+                    std::ptr::copy_nonoverlapping(
+                        d.nanosecond.to_le_bytes().as_ptr(),
+                        dst.add(15),
+                        4,
+                    );
+                    std::ptr::copy_nonoverlapping(
+                        (d.offset_seconds.unwrap_or(0) as i64)
+                            .to_le_bytes()
+                            .as_ptr(),
+                        dst.add(19),
+                        8,
+                    );
+                    self.p.set_len(l + 27);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+fn enc_scalar(b: &mut OpBuf, key: Option<&str>, v: &Value) -> bool {
+    if let Some(k) = key {
+        if k.len() > 255 {
+            return false;
+        }
+        b.key(k);
+    }
+    b.scalar(v)
+}
+
+/// A section-level array becomes `[[..]]` when its first element is a
+/// table (the builder's nature rule: the first element decides).
+fn is_aot(items: &[Value]) -> bool {
+    matches!(items.first(), Some(Value::Table(_)))
+}
+
+/// Inline territory (inside an inline array or table): everything
+/// stays inline, insertion order.
+fn enc_inline_value(b: &mut OpBuf, v: &Value) -> bool {
+    match v {
+        Value::Table(t) => {
+            if t.is_empty() {
+                b.byte(W_EMPTY_TABLE);
+                return true;
+            }
+            b.byte(W_BEGIN_INLINE_TABLE);
+            for (k, v) in t.iter() {
+                if k.len() > 255 {
+                    return false;
+                }
+                b.key(k);
+                if !enc_inline_value(b, v) {
+                    return false;
+                }
+            }
+            b.byte(W_CLOSE);
+            true
+        }
+        Value::Array(items) => {
+            if items.is_empty() {
+                b.byte(W_EMPTY_ARRAY);
+                return true;
+            }
+            b.byte(W_BEGIN_ARRAY);
+            for el in items {
+                if !enc_inline_value(b, el) {
+                    return false;
+                }
+            }
+            b.byte(W_CLOSE);
+            true
+        }
+        other => b.scalar(other),
+    }
+}
+
+fn enc_inline_array(b: &mut OpBuf, items: &[Value]) -> bool {
+    if items.is_empty() {
+        b.byte(W_EMPTY_ARRAY);
+        return true;
+    }
+    b.byte(W_BEGIN_ARRAY);
+    for el in items {
+        if !enc_inline_value(b, el) {
+            return false;
+        }
+    }
+    b.byte(W_CLOSE);
+    true
+}
+
+/// Pass 1 (non-section entries, insertion order): scalars and inline
+/// arrays. Tables and sections are pass 2.
+fn enc_table_scalars(b: &mut OpBuf, t: &Table) -> bool {
+    for (k, v) in t.iter() {
+        match v {
+            Value::Table(_) => {}
+            Value::Array(items) => {
+                if is_aot(items) {
+                    continue; /* section: members pass */
+                }
+                if k.len() > 255 {
+                    return false;
+                }
+                b.key(k);
+                if !enc_inline_array(b, items) {
+                    return false;
+                }
+            }
+            other => {
+                if !enc_scalar(b, Some(k), other) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Pass 2 (sections, insertion order): tables and arrays of tables.
+fn enc_table_members(b: &mut OpBuf, t: &Table) -> bool {
+    for (k, v) in t.iter() {
+        match v {
+            Value::Table(t2) => {
+                if k.len() > 255 {
+                    return false;
+                }
+                b.key(k);
+                b.byte(W_BEGIN_TABLE);
+                if !enc_table_scalars(b, t2) || !enc_table_members(b, t2) {
+                    return false;
+                }
+                b.byte(W_CLOSE);
+            }
+            Value::Array(items) if is_aot(items) => {
+                if !items.iter().all(|x| matches!(x, Value::Table(_))) {
+                    return false; /* mixed table-first array: builder-path error */
+                }
+                if k.len() > 255 {
+                    return false;
+                }
+                b.key(k);
+                b.byte(W_BEGIN_AOT);
+                for el in items {
+                    if let Value::Table(t2) = el {
+                        b.byte(W_BEGIN_TABLE);
+                        if !enc_table_scalars(b, t2) || !enc_table_members(b, t2) {
+                            return false;
+                        }
+                        b.byte(W_CLOSE);
+                    }
+                }
+                b.byte(W_CLOSE);
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+fn dump_fused(v: &Value) -> Option<Result<String, Error>> {
+    let root = match v {
+        Value::Table(t) => t,
+        _ => return None,
+    };
+    let mut b = OpBuf::new(1024);
+    if !enc_table_scalars(&mut b, root) || !enc_table_members(&mut b, root) {
+        return None;
+    }
+    b.byte(W_END);
+    unsafe {
+        let w = ffi::teptris_writer_new();
+        if w.is_null() {
+            return Some(Err(Error(ffi::TEPTRIS_ERR_ALLOC)));
+        }
+        let mut st = ffi::teptris_writer_feed(w, b.p.as_ptr(), b.p.len());
+        let mut buf: *mut c_char = std::ptr::null_mut();
+        let mut len: usize = 0;
+        if st == ffi::TEPTRIS_OK {
+            st = ffi::teptris_writer_finish(w, &mut buf, &mut len);
+        }
+        ffi::teptris_writer_free(w);
+        if st != ffi::TEPTRIS_OK {
+            return Some(Err(Error(st)));
+        }
+        let out = std::slice::from_raw_parts(buf as *const u8, len).to_vec();
+        libc_free(buf as *mut std::os::raw::c_void);
+        Some(String::from_utf8(out).map_err(|_| Error(ffi::TEPTRIS_ERR_ENCODING)))
+    }
+}
+
+/// Emit a [`Value`] as canonical TOML. The fused writer path (the
+/// engine writer's op-stream, no DOM build) is the default; keys over
+/// the op grammar's 255-byte cap fall back to the builder path.
 pub fn dump(v: &Value) -> Result<String, Error> {
+    if let Some(r) = dump_fused(v) {
+        return r;
+    }
     let doc = build(v)?;
     doc.to_toml_string()
 }
@@ -574,9 +888,11 @@ unsafe fn build_value(
     key: Option<&str>,
     v: &Value,
 ) -> Result<(), Error> {
-    let k = key.map(|k| (CString::new(k).unwrap(), k.len()));
-    let (kp, kl) = match &k {
-        Some((c, l)) => (c.as_ptr(), *l),
+    // The builder API takes (key, key_len) and copies by length — no
+    // NUL termination is read, so the key goes across as the &str's
+    // own bytes (no per-key CString allocation).
+    let (kp, kl) = match key {
+        Some(k) => (k.as_ptr() as *const c_char, k.len()),
         None => (std::ptr::null(), 0),
     };
     match v {

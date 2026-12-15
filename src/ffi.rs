@@ -49,6 +49,10 @@ pub struct teptris_node {
 pub struct teptris_builder {
     _private: [u8; 0],
 }
+#[repr(C)]
+pub struct teptris_writer {
+    _private: [u8; 0],
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -335,6 +339,16 @@ extern "C" {
     pub fn teptris_builder_finish(
         b: *mut teptris_builder,
         out: *mut *mut teptris_document,
+    ) -> TeptrisStatus;
+
+    pub fn teptris_writer_new() -> *mut teptris_writer;
+    pub fn teptris_writer_free(w: *mut teptris_writer);
+    pub fn teptris_writer_feed(w: *mut teptris_writer, ops: *const u8, len: usize)
+        -> TeptrisStatus;
+    pub fn teptris_writer_finish(
+        w: *mut teptris_writer,
+        buf: *mut *mut c_char,
+        len: *mut usize,
     ) -> TeptrisStatus;
 }
 

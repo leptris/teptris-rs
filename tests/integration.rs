@@ -132,6 +132,39 @@ fn roundtrip_multi_pair_inline_tables_through_dump() {
 }
 
 #[test]
+fn fused_dump_matches_the_parsed_document_emit() {
+    // The fused writer path (Value walk -> writer op-stream) must
+    // produce the same canonical bytes as the parsed document's emit
+    // for every shape it covers: scalars, arrays interleaved with
+    // scalars (insertion order, not deferred), sections, arrays of
+    // tables, empty tables/arrays, deep nesting.
+    let src = b"title = \"x\"\nn = 3\narr = [1, 2, 3]\nratio = 0.5\non = true\ndt = 1979-05-27T07:32:00Z\n[t]\na = 1\nb = 2\narr2 = [\"x\", \"y\"]\n[t.u]\nv = true\n[[items]]\nid = 1\nname = \"one\"\n[[items]]\nid = 2\nname = \"two\"\n[[items]]\nid = 3\nname = \"three\"\n[empty]\n[empties]\nlist = []\n";
+    let v = loads(src).unwrap();
+    let toml = dump(&v).unwrap();
+    let parsed_emit = teptris::Document::parse(src)
+        .unwrap()
+        .to_toml_string()
+        .unwrap();
+    assert_eq!(toml, parsed_emit, "fused dump must equal the document emit");
+    assert_eq!(loads(toml.as_bytes()).unwrap(), v);
+    // canonical fixed point
+    let doc2 = teptris::Document::parse(toml.as_bytes()).unwrap();
+    assert_eq!(doc2.to_toml_string().unwrap(), toml);
+}
+
+#[test]
+fn fused_dump_long_key_falls_back_to_the_builder() {
+    // the writer op grammar caps keys at 255 bytes: longer keys take
+    // the builder path and still dump correctly.
+    let key = "k".repeat(300);
+    let src = format!("{key} = 1\n[t]\n{key} = \"v\"\n");
+    let v = loads(src.as_bytes()).unwrap();
+    let toml = dump(&v).unwrap();
+    assert!(toml.contains(&key), "long key must survive dump");
+    assert_eq!(loads(toml.as_bytes()).unwrap(), v);
+}
+
+#[test]
 fn emit_json_is_conformance_shape() {
     let doc_toml = b"a = 1\n";
     let json = teptris::Document::parse(doc_toml)
