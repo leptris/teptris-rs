@@ -719,12 +719,13 @@ fn enc_inline_array(b: &mut OpBuf, items: &[Value]) -> bool {
 
 /// Pass 1 (non-section entries, insertion order): scalars and inline
 /// arrays. Tables and sections are pass 2.
-fn enc_table_scalars(b: &mut OpBuf, t: &Table) -> bool {
+fn enc_table_scalars(b: &mut OpBuf, t: &Table, has_members: &mut bool) -> bool {
     for (k, v) in t.iter() {
         match v {
-            Value::Table(_) => {}
+            Value::Table(_) => *has_members = true,
             Value::Array(items) => {
                 if is_aot(items) {
+                    *has_members = true;
                     continue; /* section: members pass */
                 }
                 if k.len() > 255 {
@@ -755,7 +756,8 @@ fn enc_table_members(b: &mut OpBuf, t: &Table) -> bool {
                 }
                 b.key(k);
                 b.byte(W_BEGIN_TABLE);
-                if !enc_table_scalars(b, t2) || !enc_table_members(b, t2) {
+                let mut hm = false;
+                if !enc_table_scalars(b, t2, &mut hm) || (hm && !enc_table_members(b, t2)) {
                     return false;
                 }
                 b.byte(W_CLOSE);
@@ -772,7 +774,8 @@ fn enc_table_members(b: &mut OpBuf, t: &Table) -> bool {
                 for el in items {
                     if let Value::Table(t2) = el {
                         b.byte(W_BEGIN_TABLE);
-                        if !enc_table_scalars(b, t2) || !enc_table_members(b, t2) {
+                        let mut hm = false;
+                        if !enc_table_scalars(b, t2, &mut hm) || (hm && !enc_table_members(b, t2)) {
                             return false;
                         }
                         b.byte(W_CLOSE);
@@ -791,8 +794,9 @@ fn dump_fused(v: &Value) -> Option<Result<String, Error>> {
         Value::Table(t) => t,
         _ => return None,
     };
-    let mut b = OpBuf::new(1024);
-    if !enc_table_scalars(&mut b, root) || !enc_table_members(&mut b, root) {
+    let mut b = OpBuf::new(8192);
+    let mut hm = false;
+    if !enc_table_scalars(&mut b, root, &mut hm) || (hm && !enc_table_members(&mut b, root)) {
         return None;
     }
     b.byte(W_END);
@@ -813,7 +817,11 @@ fn dump_fused(v: &Value) -> Option<Result<String, Error>> {
         }
         let out = std::slice::from_raw_parts(buf as *const u8, len).to_vec();
         libc_free(buf as *mut std::os::raw::c_void);
-        Some(String::from_utf8(out).map_err(|_| Error(ffi::TEPTRIS_ERR_ENCODING)))
+        /* the writer emits ASCII syntax around key/value bytes that
+         * came from Rust &str (already valid UTF-8) and \uXXXX escapes,
+         * so the buffer is valid UTF-8 by construction - no re-validation
+         * pass over the whole output */
+        Some(Ok(unsafe { String::from_utf8_unchecked(out) }))
     }
 }
 
