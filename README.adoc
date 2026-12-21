@@ -59,8 +59,8 @@ cargo add teptris --features vendored
 The snapshot is the engine repository's own tree (`src/`, the top-level
 `CMakeLists.txt`, `LICENSE.md`), exported with `git archive` at the
 release recorded in `vendor/teptris/ENGINE_REF`; the build script
-reports it as `teptris::ENGINE_REV` (e.g. `refs/tags/v0.3.38
-(7d18099…)`) and cross-checks the tag against the snapshot's
+reports it as `teptris::ENGINE_REV` (e.g. `refs/tags/v0.3.39
+(0b7fdc2…)`) and cross-checks the tag against the snapshot's
 `project(VERSION)`. The engine's own files stay the single source of
 truth: build.rs parses the TU list out of the snapshot's
 `src/CMakeLists.txt`, so a refresh needs no build.rs edits. The
