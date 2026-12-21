@@ -76,6 +76,42 @@ pub enum DatetimeKind {
     Time,
 }
 
+/// How emitted TOML quotes string values and quoted keys. Bare keys
+/// stay bare in both styles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StringStyle {
+    /// Literal `'...'` where TOML permits, basic `"..."` with escapes
+    /// otherwise — the canonical default.
+    #[default]
+    Literal,
+    /// Basic `"..."` with escapes for every string value and quoted
+    /// key, matching Ruby `toml-rb`'s output (`\"`, `\\`, `\b`, `\t`,
+    /// `\n`, `\f`, `\r`, and uppercase `\uXXXX` for the other control
+    /// bytes).
+    Basic,
+}
+
+/// Options for [`dump_with`] and [`Document::to_toml_string_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EmitOptions {
+    /// How string values and quoted keys are spelled (default:
+    /// [`StringStyle::Literal`]).
+    pub string_style: StringStyle,
+}
+
+impl EmitOptions {
+    fn to_c(&self) -> ffi::teptris_emit_options {
+        let style = match self.string_style {
+            StringStyle::Literal => ffi::TEPTRIS_STRING_STYLE_LITERAL,
+            StringStyle::Basic => ffi::TEPTRIS_STRING_STYLE_BASIC,
+        };
+        ffi::teptris_emit_options {
+            string_style: style,
+            _reserved: [0; 3],
+        }
+    }
+}
+
 /// An insertion-ordered table.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Table {
@@ -334,6 +370,20 @@ impl Document {
         self.emit_str(Mode::Toml)
     }
 
+    /// Canonical TOML with explicit emit options — e.g.
+    /// `EmitOptions { string_style: StringStyle::Basic }` for Ruby
+    /// `toml-rb` quoting.
+    pub fn to_toml_string_with(&self, opts: &EmitOptions) -> Result<String, Error> {
+        let c = opts.to_c();
+        unsafe {
+            let mut buf: *mut c_char = std::ptr::null_mut();
+            let mut len: usize = 0;
+            let st = ffi::teptris_document_emit_ex(self.ptr, &c, &mut buf, &mut len);
+            check(st)?;
+            emit_buf_to_string(buf, len)
+        }
+    }
+
     /// The toml-test wire shape (tagged values) as a JSON string.
     pub fn to_json_string(&self) -> Result<String, Error> {
         self.emit_str(Mode::Json)
@@ -358,9 +408,7 @@ impl Document {
                 }
             };
             check(st)?;
-            let out = std::slice::from_raw_parts(buf as *const u8, len).to_vec();
-            libc_free(buf as *mut std::os::raw::c_void);
-            String::from_utf8(out).map_err(|_| Error(ffi::TEPTRIS_ERR_ENCODING))
+            emit_buf_to_string(buf, len)
         }
     }
 
@@ -459,6 +507,12 @@ unsafe fn libc_free(p: *mut std::os::raw::c_void) {
         fn free(p: *mut std::os::raw::c_void);
     }
     free(p);
+}
+
+unsafe fn emit_buf_to_string(buf: *mut c_char, len: usize) -> Result<String, Error> {
+    let out = std::slice::from_raw_parts(buf as *const u8, len).to_vec();
+    libc_free(buf as *mut std::os::raw::c_void);
+    String::from_utf8(out).map_err(|_| Error(ffi::TEPTRIS_ERR_ENCODING))
 }
 
 /// Parse a TOML document into an owned [`Value`].
@@ -792,7 +846,7 @@ fn enc_table_members(b: &mut OpBuf, t: &Table) -> bool {
     true
 }
 
-fn dump_fused(v: &Value) -> Option<Result<String, Error>> {
+fn dump_fused(v: &Value, opts: &EmitOptions) -> Option<Result<String, Error>> {
     let root = match v {
         Value::Table(t) => t,
         _ => return None,
@@ -803,8 +857,9 @@ fn dump_fused(v: &Value) -> Option<Result<String, Error>> {
         return None;
     }
     b.byte(W_END);
+    let c_opts = opts.to_c();
     unsafe {
-        let w = ffi::teptris_writer_new();
+        let w = ffi::teptris_writer_new_ex(&c_opts);
         if w.is_null() {
             return Some(Err(Error(ffi::TEPTRIS_ERR_ALLOC)));
         }
@@ -832,11 +887,20 @@ fn dump_fused(v: &Value) -> Option<Result<String, Error>> {
 /// engine writer's op-stream, no DOM build) is the default; keys over
 /// the op grammar's 255-byte cap fall back to the builder path.
 pub fn dump(v: &Value) -> Result<String, Error> {
-    if let Some(r) = dump_fused(v) {
+    dump_with(v, &EmitOptions::default())
+}
+
+/// Emit a [`Value`] as TOML with explicit emit options — e.g.
+/// `EmitOptions { string_style: StringStyle::Basic }` for Ruby
+/// `toml-rb`'s basic double-quoted strings. Same fused writer path as
+/// [`dump`]; keys over the op grammar's 255-byte cap fall back to the
+/// builder path.
+pub fn dump_with(v: &Value, opts: &EmitOptions) -> Result<String, Error> {
+    if let Some(r) = dump_fused(v, opts) {
         return r;
     }
     let doc = build(v)?;
-    doc.to_toml_string()
+    doc.to_toml_string_with(opts)
 }
 
 /// Emit a [`Value`] as the toml-test conformance JSON (tagged values).

@@ -226,3 +226,57 @@ fn document_json_natural_string() {
     let json = doc.to_json_natural_string().unwrap();
     assert!(json.contains("\"v\":2.5"), "{json}");
 }
+
+#[test]
+fn dump_with_basic_string_style_matches_ruby_toml_rb() {
+    use teptris::{dump_with, EmitOptions, StringStyle};
+    let src = b"material = 'clay'\nquoted = 'say \"hi\"'\napostrophe = \"it's\"\nlines = \"a\\nb\\tc\"\nesc = 'back\\slash'\n[t]\nk = 'v'\n";
+    let v = loads(src).unwrap();
+    let opts = EmitOptions {
+        string_style: StringStyle::Basic,
+    };
+    let toml = dump_with(&v, &opts).unwrap();
+    assert_eq!(
+        toml,
+        "material = \"clay\"\nquoted = \"say \\\"hi\\\"\"\napostrophe = \"it's\"\nlines = \"a\\nb\\tc\"\nesc = \"back\\\\slash\"\n[t]\nk = \"v\"\n"
+    );
+    // the default stays literal-first, unchanged by the option's existence
+    let def = dump(&v).unwrap();
+    assert!(def.contains("material = 'clay'"), "{def}");
+    assert!(def.contains("esc = 'back\\slash'"), "{def}");
+    assert!(def.contains("[t]\nk = 'v'"), "{def}");
+    assert_eq!(
+        dump_with(&v, &EmitOptions::default()).unwrap(),
+        def,
+        "default EmitOptions must equal dump()"
+    );
+    assert_eq!(loads(toml.as_bytes()).unwrap(), v);
+
+    // the Document path emits the same basic style
+    let doc = teptris::Document::parse(src).unwrap();
+    assert_eq!(doc.to_toml_string_with(&opts).unwrap(), toml);
+}
+
+#[test]
+fn dump_with_basic_style_quotes_non_bare_keys_and_builder_fallback() {
+    use teptris::{dump_with, EmitOptions, StringStyle};
+    let opts = EmitOptions {
+        string_style: StringStyle::Basic,
+    };
+    let v = loads(b"'a.b' = 'x'\n").unwrap();
+    assert_eq!(dump_with(&v, &opts).unwrap(), "\"a.b\" = \"x\"\n");
+    assert_eq!(dump(&v).unwrap(), "'a.b' = 'x'\n");
+    // empty quoted keys also move to basic form under the option
+    let v = loads(b"'' = 'e'\n").unwrap();
+    assert_eq!(dump_with(&v, &opts).unwrap(), "\"\" = \"e\"\n");
+    assert_eq!(dump(&v).unwrap(), "'' = 'e'\n");
+
+    // keys over the op grammar's 255-byte cap take the builder path,
+    // which must honour the same option
+    let key = "k".repeat(300);
+    let src = format!("{key} = 'v'\n");
+    let v = loads(src.as_bytes()).unwrap();
+    let toml = dump_with(&v, &opts).unwrap();
+    assert_eq!(toml, format!("{key} = \"v\"\n"));
+    assert_eq!(loads(toml.as_bytes()).unwrap(), v);
+}
