@@ -1028,7 +1028,7 @@ pub fn engine_version() -> &'static str {
 
 /// The engine revision the vendored snapshot was cut from, as recorded
 /// in `vendor/teptris/ENGINE_REF` (teptris-rs#99) — e.g.
-/// `refs/tags/v0.3.38 (7d18099…)` for the pinned release plus commit.
+/// `refs/tags/v0.3.39 (0b7fdc2…)` for the pinned release plus commit.
 ///
 /// `Some` only under the `vendored` feature: without it the crate
 /// links whatever libteptris the build machine provides
