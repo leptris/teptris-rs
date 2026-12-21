@@ -14,6 +14,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
+- Release v0.4.5
+
+- Rustfmt import order in build.rs
+
+
+### Added
+
+- Vendored engine snapshot build — no system libteptris needed ([#99](https://github.com/leptris/teptris-rs/pull/99))
+
+
+### Other
+
 - Rustfmt import order in build.rs
 
 
