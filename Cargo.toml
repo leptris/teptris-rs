@@ -14,6 +14,21 @@ build = "build.rs"
 
 [dependencies]
 
+[build-dependencies]
+# The vendored engine build (issue #99): compile the checked-in engine
+# snapshot into the crate. default-features off — no parallel-rs job
+# server, exactly the library's single-toolchain build shape.
+cc = { version = "1", default-features = false, optional = true }
+
+[features]
+default = []
+# Compile the vendored engine snapshot (vendor/teptris/, pinned by
+# vendor/teptris/ENGINE_REF) into the crate and link it statically —
+# `cargo add teptris --features vendored` works with no libteptris
+# installed. OFF by default: without it the crate links the installed
+# engine (dynamic), the CI-tested path.
+vendored = ["dep:cc"]
+
 [dev-dependencies]
 teptris-descriptor = { path = "descriptor", features = ["link"] }
 serde = { version = "1", features = ["derive"] }

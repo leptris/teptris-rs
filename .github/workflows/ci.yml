@@ -70,3 +70,24 @@ jobs:
       - name: cargo fmt
         if: matrix.os == 'ubuntu-latest'
         run: cargo fmt --all --check
+
+  # teptris-rs#99: the vendored leg compiles the CHECKED-IN engine
+  # snapshot (vendor/teptris/) via cc — no engine checkout, no
+  # TEPTRIS_LIB_PATH: exactly what a `cargo add teptris --features
+  # vendored` consumer gets out of the box. Windows rides here too:
+  # the MSVC C99 shape is the surface risk the snapshot must prove on
+  # every refresh.
+  vendored:
+    name: cargo test --features vendored (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.98.0
+      - name: cargo build --features vendored
+        run: cargo build --workspace --features vendored --verbose
+      - name: cargo test --features vendored
+        run: cargo test --workspace --features vendored --verbose
