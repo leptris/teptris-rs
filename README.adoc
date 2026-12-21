@@ -90,13 +90,20 @@ takes precedence — `TEPTRIS_LIB_PATH` is ignored.
   engine writer's op-stream (fused: one pass, no DOM build; keys over
   the op grammar's 255-byte cap fall back to the builder path). The
   emitter stays the single source of formatting truth.
+* `dump_with(&Value, &EmitOptions) -> Result<String, Error>` — `dump`
+  with explicit options: `EmitOptions { string_style:
+  StringStyle::Basic }` emits every string value and quoted key as a
+  basic double-quoted string with Ruby `toml-rb`'s escaping (the
+  default `StringStyle::Literal` is `dump`'s canonical literal-first
+  text). Same fused writer path.
 * `dump_json(&Value)` — the toml-test conformance JSON (tagged values).
 * `dump_json_natural(&Value)` (0.1.2) — the host JSON view: real
   numbers, booleans, RFC 3339 datetime strings, non-finite floats as
   null. Straight into any JSON parser; the engine's fastest emit.
 * **no serde by design** - deriving `Serialize`/`Deserialize` is a dependency, and this crate is dependency-free. Projects that want serde over TOML-family data use yeptris (the YAML sibling) or the `toml` crate.
-* `Document` — parse / `to_toml_string` / `to_json_string` (toml-test
-  conformance dialect) / `to_json_natural_string` / `to_value`.
+* `Document` — parse / `to_toml_string` / `to_toml_string_with` /
+  `to_json_string` (toml-test conformance dialect) /
+  `to_json_natural_string` / `to_value`.
 * `edit_scalar(&str, &str, &str) -> Result<String, Error>` (0.3.16) —
   the format-preserving edit: rewrites exactly the value bytes of one
   `key = value` line; comments, blank lines, formatting and CRLF

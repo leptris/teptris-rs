@@ -89,6 +89,17 @@ pub struct teptris_options {
     pub _reserved: [u32; 3],
 }
 
+pub type TeptrisStringStyle = c_int;
+pub const TEPTRIS_STRING_STYLE_LITERAL: c_int = 0;
+pub const TEPTRIS_STRING_STYLE_BASIC: c_int = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct teptris_emit_options {
+    pub string_style: TeptrisStringStyle,
+    pub _reserved: [u32; 3],
+}
+
 pub struct teptris_plan;
 pub struct teptris_plan_result;
 
@@ -151,6 +162,12 @@ extern "C" {
 
     pub fn teptris_document_emit(
         doc: *const teptris_document,
+        buf: *mut *mut c_char,
+        len: *mut usize,
+    ) -> TeptrisStatus;
+    pub fn teptris_document_emit_ex(
+        doc: *const teptris_document,
+        opts: *const teptris_emit_options,
         buf: *mut *mut c_char,
         len: *mut usize,
     ) -> TeptrisStatus;
@@ -342,6 +359,7 @@ extern "C" {
     ) -> TeptrisStatus;
 
     pub fn teptris_writer_new() -> *mut teptris_writer;
+    pub fn teptris_writer_new_ex(opts: *const teptris_emit_options) -> *mut teptris_writer;
     pub fn teptris_writer_free(w: *mut teptris_writer);
     pub fn teptris_writer_feed(w: *mut teptris_writer, ops: *const u8, len: usize)
         -> TeptrisStatus;
