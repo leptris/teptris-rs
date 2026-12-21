@@ -13,7 +13,10 @@
 //! ```
 //!
 //! The C library is resolved at link time: set `TEPTRIS_LIB_PATH`
-//! (see `build.rs`) or install libteptris on the library path.
+//! (see `build.rs`) or install libteptris on the library path. With
+//! the opt-in `vendored` feature the crate instead compiles the
+//! checked-in engine snapshot (`vendor/teptris/`) statically and needs
+//! no libteptris at all — see [`ENGINE_REV`].
 //!
 //! Zero-copy note: `teptris_parse` NUL-terminates strings IN the input
 //! buffer, so the safe `Document` owns a writable copy of the input
@@ -958,3 +961,15 @@ pub fn engine_version() -> &'static str {
         CStr::from_ptr(v).to_str().unwrap_or("unknown")
     }
 }
+
+/// The engine revision the vendored snapshot was cut from, as recorded
+/// in `vendor/teptris/ENGINE_REF` (teptris-rs#99) — e.g.
+/// `refs/tags/v0.3.38 (7d18099…)` for the pinned release plus commit.
+///
+/// `Some` only under the `vendored` feature: without it the crate
+/// links whatever libteptris the build machine provides
+/// (`TEPTRIS_LIB_PATH` or the system search path), and the build
+/// script honestly reports that it does not know the revision.
+/// Cross-check it against [`engine_version()`] — the vendored snapshot
+/// and the compiled engine must always agree (pinned by build.rs).
+pub const ENGINE_REV: Option<&'static str> = option_env!("TEPTRIS_ENGINE_REV");
