@@ -12,10 +12,10 @@
 //!      library from source.
 //!   3. Fallback: system linker search (`-lteptris`).
 
-use std::path::{Path, PathBuf};
 use std::env;
 #[cfg(feature = "vendored")]
 use std::fs;
+use std::path::{Path, PathBuf};
 
 fn main() {
     // cfg(feature) works in build scripts: cargo passes the feature
