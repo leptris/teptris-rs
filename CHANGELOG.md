@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Dump_with/EmitOptions string-style option - basic double-quoted toml-rb parity ([#100](https://github.com/leptris/teptris-rs/pull/100))
+
+
+### Other
+
+- Engine 0.3.39 rides - crate 0.4.6, the pin and the vendored snapshot move together
+
+
+### Added
+
 - Vendored engine snapshot build — no system libteptris needed ([#99](https://github.com/leptris/teptris-rs/pull/99))
 
 
