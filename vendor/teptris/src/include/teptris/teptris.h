@@ -86,8 +86,19 @@ typedef struct teptris_error {
 
 typedef struct teptris_options {
     uint32_t max_depth; /* 0 = default (512) */
-    uint32_t _reserved[3];
+    uint32_t flags;     /* TEPTRIS_OPT_* bitmask; 0 = the TOML 1.1 superset */
+    uint32_t _reserved[2];
 } teptris_options;
+
+/* teptris_options.flags: reject the constructs TOML 1.1 legalized, so
+ * an accepted document is guaranteed portable to a TOML 1.0-only
+ * implementation (tomllib, toml-rs, tomlrb, ...):
+ *   - the \e (ESC) and \xNN escapes
+ *   - optional seconds in times and date-times
+ *   - newlines/comments inside inline tables and their trailing comma
+ * Everything else is unchanged; flags == 0 (or opts == NULL) keeps the
+ * default permissive grammar byte-for-byte. */
+#define TEPTRIS_OPT_STRICT_TOML_1_0 0x1u
 
 /* TOML string quoting style for emit (teptris_document_emit_ex,
  * teptris_writer_new_ex). Both styles emit valid TOML that parses back
@@ -182,6 +193,88 @@ TEPTRIS_API teptris_status teptris_edit_scalar(const char *src, size_t len,
                                                const char *keypath,
                                                const char *replacement,
                                                char **buf, size_t *out_len);
+
+/* ---------------------------------------------------------- source map --
+ * Byte-exact statement spans over a parsed document (issue #250). One
+ * entry per statement, in source order: key/value lines, [table] and
+ * [[array-of-tables]] headers, and comments (full-line and trailing).
+ * Offsets are UTF-8 byte offsets into the parse input; line and column
+ * are 1-based. `key` points into the input (the same lifetime contract
+ * as node key views) and is the dotted path text as written: for a
+ * key/value line the key text before '=', for a header the text between
+ * the brackets; NULL for a comment. */
+typedef enum teptris_span_kind {
+    TEPTRIS_SPAN_KEYVALUE = 1,    /* key = value */
+    TEPTRIS_SPAN_TABLE = 2,       /* [name] */
+    TEPTRIS_SPAN_TABLE_ARRAY = 3, /* [[name]] */
+    TEPTRIS_SPAN_COMMENT = 4      /* # comment (full-line or trailing) */
+} teptris_span_kind;
+
+typedef struct teptris_span_entry {
+    teptris_span_kind kind;
+    size_t start_offset; /* [start, end): the statement's bytes — key
+                          * start through value end for a key/value
+                          * line, '[' through the closing ']' for a
+                          * header, '#' through the line end for a
+                          * comment */
+    size_t end_offset;
+    size_t line;   /* 1-based */
+    size_t column; /* 1-based */
+    const char *key; /* input-backed dotted path text; NULL for COMMENT */
+    size_t key_len;
+    size_t key_start; /* [key_start, key_end): the key/path bytes */
+    size_t key_end;
+    size_t value_start; /* KEYVALUE only: [value_start, value_end) */
+    size_t value_end;
+} teptris_span_entry;
+
+typedef struct teptris_sourcemap teptris_sourcemap;
+
+/* Build the statement source map of a parsed document. Returns NULL
+ * when doc is NULL, the document has no source (built through the
+ * builder), or on allocation failure. Memory: free with
+ * teptris_sourcemap_free. */
+TEPTRIS_API teptris_sourcemap *teptris_document_sourcemap(
+    const teptris_document *doc);
+TEPTRIS_API void teptris_sourcemap_free(teptris_sourcemap *m);
+TEPTRIS_API size_t teptris_sourcemap_count(const teptris_sourcemap *m);
+/* Copies entry i into *out; TEPTRIS_ERR_ARG on a NULL argument or an
+ * out-of-range index. */
+TEPTRIS_API teptris_status teptris_sourcemap_get(
+    const teptris_sourcemap *m, size_t i, teptris_span_entry *out);
+/* Find the KEYVALUE statement whose dotted path matches `path` under
+ * the same textual path rules as teptris_edit_scalar (an optional
+ * [section] prefix, bare and quoted components). TEPTRIS_ERR_STATE
+ * when no statement matches. */
+TEPTRIS_API teptris_status teptris_sourcemap_find(
+    const teptris_sourcemap *m, const char *path, size_t path_len,
+    teptris_span_entry *out);
+
+/* --------------------------------------------------------- diagnostics --
+ * Multi-error parse (issue #249): the recovery pass records EVERY error
+ * it can confirm, in source order, instead of stopping at the first.
+ * Recovery is statement-level — after a failure the scan resynchronizes
+ * at the next line that can start a statement, so one broken statement
+ * yields one diagnostic (cascades are suppressed). Semantic errors
+ * (duplicate keys, redefinitions) are collected too. The default
+ * teptris_parse is untouched: its first error equals diagnostics[0]. */
+typedef struct teptris_diagnostics teptris_diagnostics;
+
+/* Parse leniently and collect the diagnostics. *out is always set
+ * (non-NULL unless allocation failed) so the list can be read; free it
+ * with teptris_diagnostics_free. Returns TEPTRIS_OK iff the list is
+ * empty, otherwise the status of the first diagnostic; TEPTRIS_ERR_ARG
+ * on a NULL out; TEPTRIS_ERR_ALLOC when no list could be created. */
+TEPTRIS_API teptris_status teptris_parse_diagnostics(
+    const char *data, size_t len, const teptris_options *opts,
+    teptris_diagnostics **out);
+TEPTRIS_API size_t teptris_diagnostics_count(
+    const teptris_diagnostics *d);
+/* Borrowed from `d`; valid until teptris_diagnostics_free. NULL when i
+ * is out of range. */
+TEPTRIS_API const teptris_error *teptris_diagnostics_at(
+    const teptris_diagnostics *d, size_t i);
+TEPTRIS_API void teptris_diagnostics_free(teptris_diagnostics *d);
 
 /* Emit the toml-test wire shape: scalars as {"type":..,"value":..},
  * tables as objects, arrays as lists, insertion order.
