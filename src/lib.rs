@@ -112,6 +112,37 @@ impl EmitOptions {
     }
 }
 
+/// Options for [`loads_with`] and [`Document::parse_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LoadOptions {
+    /// Strict TOML 1.0 grammar: reject the constructs TOML 1.1
+    /// legalized (`\e` and `\xNN` escapes, optional seconds in times,
+    /// newlines/comments/trailing commas inside inline tables) so an
+    /// accepted document is portable to a TOML 1.0-only parser.
+    /// Default false: the permissive TOML 1.1 superset.
+    pub strict: bool,
+}
+
+impl LoadOptions {
+    /// `LoadOptions::strict_toml_1_0(true)`: the strict TOML 1.0
+    /// grammar mode (the engine's `TEPTRIS_OPT_STRICT_TOML_1_0`).
+    pub fn strict_toml_1_0(strict: bool) -> Self {
+        LoadOptions { strict }
+    }
+
+    fn to_c(&self) -> ffi::teptris_options {
+        ffi::teptris_options {
+            max_depth: 0,
+            flags: if self.strict {
+                ffi::TEPTRIS_OPT_STRICT_TOML_1_0
+            } else {
+                0
+            },
+            _reserved: [0; 2],
+        }
+    }
+}
+
 /// An insertion-ordered table.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Table {
@@ -311,21 +342,43 @@ impl Document {
         Self::parse_buf(input.to_vec())
     }
 
+    /// Parse a TOML document with explicit load options — e.g.
+    /// [`LoadOptions::strict_toml_1_0(true)`].
+    pub fn parse_with(input: &[u8], opts: &LoadOptions) -> Result<Document, ParseError> {
+        Self::parse_buf_with(input.to_vec(), opts)
+    }
+
     /// Parse, taking ownership of a writable buffer without copying.
     /// The buffer is NUL-terminated in place by the engine.
     pub fn parse_buf(mut input: Vec<u8>) -> Result<Document, ParseError> {
         input.push(0);
-        unsafe { Self::from_buffer(&mut input) }.map(|ptr| Document { ptr, _input: input })
+        unsafe { Self::from_buffer(&mut input, None) }.map(|ptr| Document { ptr, _input: input })
+    }
+
+    /// [`Document::parse_with`], taking ownership of a writable buffer
+    /// without copying.
+    pub fn parse_buf_with(mut input: Vec<u8>, opts: &LoadOptions) -> Result<Document, ParseError> {
+        input.push(0);
+        unsafe { Self::from_buffer(&mut input, Some(opts)) }
+            .map(|ptr| Document { ptr, _input: input })
     }
 
     /// # Safety
     /// `input` must outlive the returned raw pointer's document.
-    unsafe fn from_buffer(input: &mut [u8]) -> Result<*mut ffi::teptris_document, ParseError> {
+    unsafe fn from_buffer(
+        input: &mut [u8],
+        opts: Option<&LoadOptions>,
+    ) -> Result<*mut ffi::teptris_document, ParseError> {
         let mut doc: *mut ffi::teptris_document = std::ptr::null_mut();
+        let cops = opts.map(|o| o.to_c());
+        let cops_ptr = match &cops {
+            Some(c) => c as *const ffi::teptris_options,
+            None => std::ptr::null(),
+        };
         let st = ffi::teptris_parse(
             input.as_ptr() as *const c_char,
             input.len() - 1, // exclude the sentinel
-            std::ptr::null(),
+            cops_ptr,
             &mut doc,
         );
         if st != ffi::TEPTRIS_OK {
@@ -518,6 +571,12 @@ unsafe fn emit_buf_to_string(buf: *mut c_char, len: usize) -> Result<String, Err
 /// Parse a TOML document into an owned [`Value`].
 pub fn loads(input: &[u8]) -> Result<Value, ParseError> {
     Document::parse(input).map(|d| d.as_value())
+}
+
+/// Parse a TOML document into an owned [`Value`] with explicit load
+/// options — e.g. [`LoadOptions::strict_toml_1_0(true)`].
+pub fn loads_with(input: &[u8], opts: &LoadOptions) -> Result<Value, ParseError> {
+    Document::parse_with(input, opts).map(|d| d.as_value())
 }
 
 /// Format-preserving edit: rewrite exactly the value bytes of one
