@@ -83,11 +83,14 @@ pub struct teptris_error {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct teptris_options {
     pub max_depth: u32,
-    pub _reserved: [u32; 3],
+    pub flags: u32,
+    pub _reserved: [u32; 2],
 }
+
+pub const TEPTRIS_OPT_STRICT_TOML_1_0: u32 = 1;
 
 pub type TeptrisStringStyle = c_int;
 pub const TEPTRIS_STRING_STYLE_LITERAL: c_int = 0;
