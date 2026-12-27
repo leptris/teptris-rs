@@ -12,6 +12,7 @@ set(TEPTRIS_SOURCES
     teptris/dom/dom.c
     teptris/build.c
     teptris/parse/parser.c
+    teptris/parse/diagnostics.c
     teptris/plan/plan.c
     teptris/parse/keys.c
     teptris/parse/scalars.c
@@ -19,6 +20,7 @@ set(TEPTRIS_SOURCES
     teptris/emit/emitter.c
     teptris/emit/writer.c
     teptris/edit/edit.c
+    teptris/edit/sourcemap.c
     teptris/schema/json_read.c
     teptris/schema/refs.c
     teptris/schema/metaschemas.c

@@ -791,6 +791,30 @@ teptris_status teptris_parse_array(teptris_parser *ps, teptris_node **out)
     return TEPTRIS_OK;
 }
 
+/* Inline-table member gap. TOML 1.1 accepts newlines (with comments)
+ * between members and a trailing comma before '}'; the 1.0-strict
+ * versions of those documents live in the versioned corpus's
+ * invalid/ tree for parsers targeting 1.0 only. Strict mode
+ * (TEPTRIS_OPT_STRICT_TOML_1_0) enforces the 1.0 grammar: spaces and
+ * tabs only. */
+static teptris_status inline_gap(teptris_parser *ps)
+{
+    if (!tep_strict_1_0(ps)) {
+        return skip_array_gap(ps);
+    }
+    teptris_status st = tep_skip_ws(ps);
+    if (st != TEPTRIS_OK) {
+        return st;
+    }
+    if (ps->p < ps->end &&
+        (*ps->p == '\n' || *ps->p == '\r' || *ps->p == '#')) {
+        return tep_fail_at(
+            ps, NULL, TEPTRIS_ERR_SYNTAX,
+            "newline or comment in an inline table is TOML 1.1, not TOML 1.0");
+    }
+    return TEPTRIS_OK;
+}
+
 teptris_status teptris_parse_inline(teptris_parser *ps, teptris_node **out)
 {
     teptris_document *doc = ps->doc;
@@ -807,9 +831,11 @@ teptris_status teptris_parse_inline(teptris_parser *ps, teptris_node **out)
     /* TOML 1.1 grammar: newlines (with comments) between members and
      * a trailing comma before '}' are accepted; the 1.0-strict
      * versions of those documents live in the versioned corpus's
-     * invalid/ tree for parsers targeting 1.0 only. */
+     * invalid/ tree for parsers targeting 1.0 only. Strict mode
+     * rejects both (inline_gap + after_comma below). */
+    bool after_comma = false;
     for (;;) {
-        teptris_status st = skip_array_gap(ps);
+        teptris_status st = inline_gap(ps);
         if (st != TEPTRIS_OK) {
             return st;
         }
@@ -818,6 +844,11 @@ teptris_status teptris_parse_inline(teptris_parser *ps, teptris_node **out)
                                "unterminated inline table");
         }
         if (*ps->p == '}') {
+            if (after_comma && tep_strict_1_0(ps)) {
+                return tep_fail_at(
+                    ps, NULL, TEPTRIS_ERR_SYNTAX,
+                    "trailing comma in an inline table is TOML 1.1, not TOML 1.0");
+            }
             tep_adv(ps, 1);
             break;
         }
@@ -860,12 +891,13 @@ teptris_status teptris_parse_inline(teptris_parser *ps, teptris_node **out)
             }
         }
 
-        st = skip_array_gap(ps);
+        st = inline_gap(ps);
         if (st != TEPTRIS_OK) {
             return st;
         }
         if (ps->p < ps->end && *ps->p == ',') {
             tep_adv(ps, 1);
+            after_comma = true;
             continue;
         }
         if (ps->p < ps->end && *ps->p == '}') {
@@ -881,6 +913,79 @@ teptris_status teptris_parse_inline(teptris_parser *ps, teptris_node **out)
 }
 
 /* ------------------------------------------------------------ main loop -- */
+
+teptris_status teptris_parser_resync(teptris_parser *ps)
+{
+    const char *p = ps->p;
+    /* 1. the rest of the failing line */
+    while (p < ps->end && *p != '\n') {
+        p++;
+    }
+    /* 2. skip lines until one can start a statement: a column-0
+     * '[', '#', or a `key =` line. Indented continuation lines of a
+     * broken multiline value, closing brackets and string content are
+     * skipped. */
+    while (p < ps->end) {
+        if (*p == '\n') {
+            p++;
+            continue;
+        }
+        const char *ls = p;
+        const char *le = ls;
+        while (le < ps->end && *le != '\n') {
+            le++;
+        }
+        const char *lce = le;
+        if (lce > ls && lce[-1] == '\r') {
+            lce--;
+        }
+        if (lce > ls) {
+            unsigned char c = (unsigned char)*ls;
+            if (c == '[' || c == '#') {
+                ps->p = ls;
+                return TEPTRIS_OK;
+            }
+            if (c != ' ' && c != '\t' && c != '\r' && c != ']' &&
+                c != '}' && c != '"' && c != '\'') {
+                int inq = 0;
+                char qc = 0;
+                int eq = 0;
+                for (const char *q = ls; q < lce; q++) {
+                    char ch = *q;
+                    if (inq) {
+                        if (qc == '"' && ch == '\\' && q + 1 < lce) {
+                            q++;
+                            continue;
+                        }
+                        if (ch == qc) {
+                            inq = 0;
+                        }
+                        continue;
+                    }
+                    if (ch == '\'' || ch == '"') {
+                        inq = 1;
+                        qc = ch;
+                        continue;
+                    }
+                    if (ch == '=') {
+                        eq = 1;
+                        break;
+                    }
+                    if (ch == '#') {
+                        break;
+                    }
+                }
+                if (eq) {
+                    ps->p = ls;
+                    return TEPTRIS_OK;
+                }
+            }
+        }
+        p = (le < ps->end) ? le + 1 : ps->end;
+    }
+    ps->p = ps->end;
+    return TEPTRIS_ERR_STATE;
+}
 
 teptris_status teptris_parser_run(teptris_document *doc, const char *data,
                                   size_t len)
@@ -902,6 +1007,8 @@ teptris_status teptris_parser_run(teptris_document *doc, const char *data,
     ps.p = data + off;
     ps.end = data + len;
     ps.max_depth = doc->max_depth ? doc->max_depth : 512;
+    ps.flags = doc->flags;
+    ps.diags = doc->diags;
 
     doc->root = teptris_dom_new_table(doc, TBL_EXPLICIT);
     if (doc->root == NULL) {
@@ -915,7 +1022,7 @@ teptris_status teptris_parser_run(teptris_document *doc, const char *data,
     for (;;) {
         st = tep_skip_ws(&ps);
         if (st != TEPTRIS_OK) {
-            return st;
+            goto fail;
         }
         if (ps.p >= ps.end) {
             break;
@@ -930,13 +1037,14 @@ teptris_status teptris_parser_run(teptris_document *doc, const char *data,
                 tep_adv(&ps, 2);
                 continue;
             }
-            return tep_fail_at(&ps, NULL, TEPTRIS_ERR_SYNTAX,
-                               "lone carriage return");
+            st = tep_fail_at(&ps, NULL, TEPTRIS_ERR_SYNTAX,
+                             "lone carriage return");
+            goto fail;
         }
         if (c == '#') {
             st = skip_comment(&ps);
             if (st != TEPTRIS_OK) {
-                return st;
+                goto fail;
             }
             continue;
         }
@@ -953,11 +1061,26 @@ teptris_status teptris_parser_run(teptris_document *doc, const char *data,
             st = parse_keyval(&ps);
         }
         if (st != TEPTRIS_OK) {
-            return st;
+            goto fail;
         }
         st = tep_finish_line(&ps);
         if (st != TEPTRIS_OK) {
+            goto fail;
+        }
+        continue;
+
+    fail:
+        if (ps.diags == NULL) {
             return st;
+        }
+        /* recovery pass: record the diagnostic, then resynchronize at
+         * the next statement start and keep parsing */
+        if (teptris_diag_sink_push(ps.diags, doc) != TEPTRIS_OK) {
+            return TEPTRIS_ERR_ALLOC;
+        }
+        ps.depth = 0;
+        if (teptris_parser_resync(&ps) != TEPTRIS_OK) {
+            break;
         }
     }
     return TEPTRIS_OK;
