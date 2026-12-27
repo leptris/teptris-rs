@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- LoadOptions::strict_toml_1_0 + loads_with / parse_with
+
+
+### Other
+
+- Vendor snapshot refreshed from v0.3.40; ENGINE_REV docs
+
+- Engine 0.3.40 rides - crate 0.4.7
+
+
+### Added
+
 - Vendored engine snapshot build — no system libteptris needed ([#99](https://github.com/leptris/teptris-rs/pull/99))
 
 
