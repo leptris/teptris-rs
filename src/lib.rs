@@ -223,6 +223,13 @@ pub struct ParseError {
     pub message: String,
     pub line: usize,
     pub column: usize,
+    /// Byte offset of the offending position into the parse input (the
+    /// engine's E5 span). Errors are point events: `start_offset ==
+    /// end_offset`.
+    pub start_offset: usize,
+    /// Byte offset of the error end into the parse input; always equal
+    /// to [`ParseError::start_offset`] (point span).
+    pub end_offset: usize,
 }
 
 impl fmt::Display for ParseError {
@@ -236,6 +243,107 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
+
+/// What a source-map [`Span`] covers (the engine's `teptris_span_kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanKind {
+    /// A `key = value` statement.
+    KeyValue,
+    /// A `[table]` header.
+    Table,
+    /// A `[[array-of-tables]]` header.
+    TableArray,
+    /// A comment (full-line or trailing).
+    Comment,
+}
+
+/// One statement's byte-exact span in a document's source
+/// (`Document::sourcemap`, engine issue teptris#250).
+///
+/// Offsets are UTF-8 byte offsets into the parse input; `line` and
+/// `column` are 1-based. `key` is the dotted path text as written (for
+/// a key/value line the key text before `=`, for a header the text
+/// between the brackets; `None` for a comment). `value_start`/
+/// `value_end` are the value bytes for a [`SpanKind::KeyValue`] span
+/// and `0` for every other kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    pub kind: SpanKind,
+    /// `[start, end)`: the statement's bytes — key start through value
+    /// end for a key/value line, `[` through the closing `]` for a
+    /// header, `#` through the line end for a comment.
+    pub start: usize,
+    pub end: usize,
+    /// 1-based line of the statement start.
+    pub line: usize,
+    /// 1-based column of the statement start.
+    pub column: usize,
+    /// The dotted path text as written; `None` for comments.
+    pub key: Option<String>,
+    /// `[key_start, key_end)`: the key/path bytes.
+    pub key_start: usize,
+    pub key_end: usize,
+    /// `[value_start, value_end)`: the value bytes (key/value lines
+    /// only; `0..0` otherwise).
+    pub value_start: usize,
+    pub value_end: usize,
+}
+
+/// One confirmed parse error from [`diagnostics`] / [`diagnostics_with`]
+/// (engine issue teptris#249): the recovery pass collects every error
+/// it can confirm, in source order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub status: i32,
+    pub line: usize,
+    pub column: usize,
+    pub message: String,
+    /// `(start, end)` byte offsets into the parse input (the E5 point
+    /// span: `start == end`).
+    pub span: (usize, usize),
+}
+
+unsafe fn span_from_entry(e: &ffi::teptris_span_entry) -> Span {
+    let kind = match e.kind {
+        ffi::TEPTRIS_SPAN_KEYVALUE => SpanKind::KeyValue,
+        ffi::TEPTRIS_SPAN_TABLE => SpanKind::Table,
+        ffi::TEPTRIS_SPAN_TABLE_ARRAY => SpanKind::TableArray,
+        _ => SpanKind::Comment,
+    };
+    let key = if e.key.is_null() {
+        None
+    } else {
+        let bytes = std::slice::from_raw_parts(e.key as *const u8, e.key_len);
+        Some(String::from_utf8_lossy(bytes).into_owned())
+    };
+    Span {
+        kind,
+        start: e.start_offset,
+        end: e.end_offset,
+        line: e.line,
+        column: e.column,
+        key,
+        key_start: e.key_start,
+        key_end: e.key_end,
+        value_start: e.value_start,
+        value_end: e.value_end,
+    }
+}
+
+unsafe fn diagnostics_from_error(e: &ffi::teptris_error) -> Diagnostic {
+    let message = if e.message.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(e.message).to_string_lossy().into_owned()
+    };
+    Diagnostic {
+        status: e.status,
+        line: e.line,
+        column: e.column,
+        message,
+        span: (e.start_offset, e.end_offset),
+    }
+}
 
 /// A non-parse binding failure (allocation, bad argument, state).
 pub mod plan;
@@ -343,7 +451,7 @@ impl Document {
     }
 
     /// Parse a TOML document with explicit load options — e.g.
-    /// [`LoadOptions::strict_toml_1_0(true)`].
+    /// `LoadOptions::strict_toml_1_0(true)`.
     pub fn parse_with(input: &[u8], opts: &LoadOptions) -> Result<Document, ParseError> {
         Self::parse_buf_with(input.to_vec(), opts)
     }
@@ -382,14 +490,16 @@ impl Document {
             &mut doc,
         );
         if st != ffi::TEPTRIS_OK {
-            let (message, line, column) = if doc.is_null() {
-                ("parse failed".to_string(), 0, 0)
+            let (message, line, column, start_offset, end_offset) = if doc.is_null() {
+                ("parse failed".to_string(), 0, 0, 0, 0)
             } else {
                 let e = ffi::teptris_document_error(doc);
                 (
                     CStr::from_ptr((*e).message).to_string_lossy().into_owned(),
                     (*e).line,
                     (*e).column,
+                    (*e).start_offset,
+                    (*e).end_offset,
                 )
             };
             if !doc.is_null() {
@@ -400,6 +510,8 @@ impl Document {
                 message,
                 line,
                 column,
+                start_offset,
+                end_offset,
             });
         }
         Ok(doc)
@@ -468,6 +580,312 @@ impl Document {
     fn as_value(&self) -> Value {
         unsafe { node_to_value(ffi::teptris_document_root(self.ptr)).expect("root conversion") }
     }
+
+    /// The byte-exact statement spans of the document's source, in
+    /// source order (engine 0.3.40+, teptris#250): one [`Span`] per
+    /// key/value line, `[table]` / `[[array-of-tables]]` header, and
+    /// comment (full-line or trailing). Built on demand from the
+    /// document's source — the parse path is untouched. `None` when the
+    /// document has no source (built through the builder) or on
+    /// allocation failure.
+    pub fn sourcemap(&self) -> Option<Vec<Span>> {
+        unsafe {
+            let m = ffi::teptris_document_sourcemap(self.ptr);
+            if m.is_null() {
+                return None;
+            }
+            let n = ffi::teptris_sourcemap_count(m);
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                let mut e: ffi::teptris_span_entry = std::mem::zeroed();
+                if ffi::teptris_sourcemap_get(m, i, &mut e) != ffi::TEPTRIS_OK {
+                    break;
+                }
+                out.push(span_from_entry(&e));
+            }
+            ffi::teptris_sourcemap_free(m);
+            Some(out)
+        }
+    }
+
+    /// The value byte range `(start, end)` of the key/value statement
+    /// whose dotted path matches `path` — same textual path rules as
+    /// [`edit_scalar`] (an optional `[section]` prefix, bare and quoted
+    /// components) — or `None` when no statement matches. Use
+    /// [`Document::sourcemap`] for the full statement list.
+    pub fn span(&self, path: &str) -> Option<(usize, usize)> {
+        unsafe {
+            let m = ffi::teptris_document_sourcemap(self.ptr);
+            if m.is_null() {
+                return None;
+            }
+            let mut e: ffi::teptris_span_entry = std::mem::zeroed();
+            let st =
+                ffi::teptris_sourcemap_find(m, path.as_ptr() as *const c_char, path.len(), &mut e);
+            ffi::teptris_sourcemap_free(m);
+            if st == ffi::TEPTRIS_OK {
+                Some((e.value_start, e.value_end))
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Make sure the CST is attached before a mutation. The engine
+    /// builds the CST on demand at the first preserving emit, and a
+    /// removed statement's node is detached from the DOM — a remove
+    /// must run while the CST already links the statements. Calling
+    /// the preserving emit (and discarding its output) is the public
+    /// way to trigger the attach; a builder document (no source) is
+    /// left as-is.
+    fn ensure_cst(&self) {
+        unsafe {
+            let mut buf: *mut c_char = std::ptr::null_mut();
+            let mut len: usize = 0;
+            let _ = ffi::teptris_document_emit_preserving(self.ptr, &mut buf, &mut len);
+            if !buf.is_null() {
+                libc_free(buf as *mut std::os::raw::c_void);
+            }
+        }
+    }
+
+    /// Format-preserving mutation (engine 0.3.41+, teptris#252):
+    /// replace the value at `path` with the TOML value TEXT `text`
+    /// (`"42"`, `"\"str\""`, `"2026-01-01"`, `"{a = 1}"`, `"[1, 2]"`).
+    /// Only the value's bytes change in [`Document::emit_preserving`];
+    /// the node's kind may change. `text` is validated by the engine —
+    /// a rejected text is `TEPTRIS_ERR_ARG` and the document is left
+    /// exactly as it was; a section (a `[table]` table or a
+    /// `[[array-of-tables]]` array) or the root is `TEPTRIS_ERR_ARG`.
+    ///
+    /// Path syntax: dotted TOML key components — bare (`a.b`), basic
+    /// quoted (`"a.b".c`, escapes decoded) or literal quoted
+    /// (`'k'.x`); inside an array a component is a decimal index
+    /// (`items.0.x`). The empty path is the root table.
+    pub fn set_value(&mut self, path: &str, text: &str) -> Result<(), Error> {
+        unsafe {
+            let node = resolve_path(self.ptr, path)?;
+            self.ensure_cst();
+            check(ffi::teptris_node_set_value(
+                self.ptr,
+                node,
+                text.as_ptr() as *const c_char,
+                text.len(),
+            ))
+        }
+    }
+
+    /// Set `key` in the table at `path` (the empty path is the root
+    /// table): an existing key's value is replaced (the same contract
+    /// as [`Document::set_value`]), an absent key is inserted as a new
+    /// statement. An inline table re-emits wholesale with the new
+    /// member; a `[section]` table (or the root) gets a `key = value`
+    /// line appended after its last own statement. Path syntax as in
+    /// [`Document::set_value`].
+    pub fn table_set(&mut self, path: &str, key: &str, text: &str) -> Result<(), Error> {
+        unsafe {
+            let table = resolve_path(self.ptr, path)?;
+            self.ensure_cst();
+            check(ffi::teptris_node_table_set_value(
+                self.ptr,
+                table,
+                key.as_ptr() as *const c_char,
+                key.len(),
+                text.as_ptr() as *const c_char,
+                text.len(),
+            ))
+        }
+    }
+
+    /// Remove `key` from the table at `path`: the statement's whole
+    /// line goes with it (its trailing comment included); the comments
+    /// and blank lines around it stay. `TEPTRIS_ERR_STATE` on an
+    /// absent key, `TEPTRIS_ERR_ARG` on a key whose value is a section
+    /// (and on a path that does not resolve to a table). Path syntax
+    /// as in [`Document::set_value`].
+    pub fn table_remove(&mut self, path: &str, key: &str) -> Result<(), Error> {
+        unsafe {
+            let table = resolve_path(self.ptr, path)?;
+            self.ensure_cst();
+            check(ffi::teptris_node_table_remove(
+                self.ptr,
+                table,
+                key.as_ptr() as *const c_char,
+                key.len(),
+            ))
+        }
+    }
+
+    /// Append one element (`text`, a TOML value) to the array at
+    /// `path`; the array re-emits in canonical form (comments inside
+    /// it do not survive). `TEPTRIS_ERR_ARG` on a
+    /// `[[array-of-tables]]` (sections are not appended values) or a
+    /// path that is not an array.
+    pub fn array_append(&mut self, path: &str, text: &str) -> Result<(), Error> {
+        unsafe {
+            let array = resolve_path(self.ptr, path)?;
+            self.ensure_cst();
+            check(ffi::teptris_node_array_append(
+                self.ptr,
+                array,
+                text.as_ptr() as *const c_char,
+                text.len(),
+            ))
+        }
+    }
+
+    /// Emit the document over its own source bytes: every statement a
+    /// mutator did not touch is written back byte-for-byte — comments,
+    /// blank lines, indentation, spacing around `=`, trailing comments
+    /// and CRLF endings included — and only the changed values,
+    /// removed lines and inserted keys differ. Idempotent; the output
+    /// parses to the same DOM as [`Document::to_toml_string`].
+    /// `TEPTRIS_ERR_STATE` when the document has no source (built
+    /// through the builder) or when an inserted key has no statement
+    /// to anchor to (a table that owns neither a header nor a
+    /// statement, e.g. the implicit parent of `[a.b]`).
+    pub fn emit_preserving(&self) -> Result<String, Error> {
+        unsafe {
+            let mut buf: *mut c_char = std::ptr::null_mut();
+            let mut len: usize = 0;
+            let st = ffi::teptris_document_emit_preserving(self.ptr, &mut buf, &mut len);
+            check(st)?;
+            emit_buf_to_string(buf, len)
+        }
+    }
+}
+
+/// Split a dotted key path into its components: bare keys, basic
+/// quoted strings (escapes decoded) and literal quoted strings;
+/// whitespace around the dots is skipped. The empty path is zero
+/// components (the root table).
+fn split_path(path: &str) -> Result<Vec<String>, Error> {
+    let bad = || Error(ffi::TEPTRIS_ERR_ARG);
+    if path.is_empty() {
+        return Ok(Vec::new());
+    }
+    fn skip_ws(it: &mut std::iter::Peekable<std::str::CharIndices<'_>>) {
+        while let Some(&(_, c)) = it.peek() {
+            if c == ' ' || c == '\t' {
+                it.next();
+            } else {
+                break;
+            }
+        }
+    }
+    let mut it = path.char_indices().peekable();
+    let mut comps = Vec::new();
+    loop {
+        skip_ws(&mut it);
+        let c = it.next().ok_or_else(bad)?.1;
+        if c == '.' {
+            return Err(bad()); /* empty component */
+        }
+        let comp = match c {
+            '"' => {
+                let mut s = String::new();
+                loop {
+                    let ch = it.next().ok_or_else(bad)?.1;
+                    match ch {
+                        '"' => break,
+                        '\\' => {
+                            let esc = it.next().ok_or_else(bad)?.1;
+                            match esc {
+                                '"' => s.push('"'),
+                                '\\' => s.push('\\'),
+                                'b' => s.push('\u{0008}'),
+                                't' => s.push('\t'),
+                                'n' => s.push('\n'),
+                                'f' => s.push('\u{000C}'),
+                                'r' => s.push('\r'),
+                                'u' | 'U' => {
+                                    let n = if esc == 'u' { 4 } else { 8 };
+                                    let mut hex = String::new();
+                                    for _ in 0..n {
+                                        hex.push(it.next().ok_or_else(bad)?.1);
+                                    }
+                                    let cp = u32::from_str_radix(&hex, 16).map_err(|_| bad())?;
+                                    s.push(char::from_u32(cp).ok_or_else(bad)?);
+                                }
+                                _ => return Err(bad()),
+                            }
+                        }
+                        other => s.push(other),
+                    }
+                }
+                s
+            }
+            '\'' => {
+                let mut s = String::new();
+                loop {
+                    let ch = it.next().ok_or_else(bad)?.1;
+                    if ch == '\'' {
+                        break;
+                    }
+                    s.push(ch);
+                }
+                s
+            }
+            _ => {
+                let mut s = String::new();
+                s.push(c);
+                while let Some(&(_, ch)) = it.peek() {
+                    if ch == '.' || ch == ' ' || ch == '\t' {
+                        break;
+                    }
+                    s.push(ch);
+                    it.next();
+                }
+                s
+            }
+        };
+        comps.push(comp);
+        skip_ws(&mut it);
+        match it.next() {
+            None => break,
+            Some((_, '.')) => continue,
+            Some(_) => return Err(bad()),
+        }
+    }
+    Ok(comps)
+}
+
+/// Resolve a dotted path against the DOM, walking from the root table.
+/// A component is a table key; inside an array it is a decimal index.
+/// Absent keys / out-of-range indexes / non-container hops are
+/// `TEPTRIS_ERR_STATE`; a malformed path is `TEPTRIS_ERR_ARG`.
+///
+/// # Safety
+/// `doc` must be a live document pointer.
+unsafe fn resolve_path(
+    doc: *mut ffi::teptris_document,
+    path: &str,
+) -> Result<*const ffi::teptris_node, Error> {
+    let comps = split_path(path)?;
+    let mut node: *const ffi::teptris_node = ffi::teptris_document_root(doc);
+    for comp in &comps {
+        if node.is_null() {
+            return Err(Error(ffi::TEPTRIS_ERR_STATE));
+        }
+        node = match ffi::teptris_node_kind(node) {
+            ffi::TEPTRIS_TABLE => {
+                ffi::teptris_node_table_get(node, comp.as_ptr() as *const c_char, comp.len())
+            }
+            ffi::TEPTRIS_ARRAY => {
+                let idx: usize = comp.parse().map_err(|_| Error(ffi::TEPTRIS_ERR_STATE))?;
+                if idx >= ffi::teptris_node_array_length(node) {
+                    std::ptr::null()
+                } else {
+                    ffi::teptris_node_array_at(node, idx)
+                }
+            }
+            _ => std::ptr::null(),
+        };
+        if node.is_null() {
+            return Err(Error(ffi::TEPTRIS_ERR_STATE));
+        }
+    }
+    Ok(node)
 }
 
 impl Drop for Document {
@@ -574,17 +992,57 @@ pub fn loads(input: &[u8]) -> Result<Value, ParseError> {
 }
 
 /// Parse a TOML document into an owned [`Value`] with explicit load
-/// options — e.g. [`LoadOptions::strict_toml_1_0(true)`].
+/// options — e.g. `LoadOptions::strict_toml_1_0(true)`.
 pub fn loads_with(input: &[u8], opts: &LoadOptions) -> Result<Value, ParseError> {
     Document::parse_with(input, opts).map(|d| d.as_value())
+}
+
+/// Parse leniently and collect EVERY confirmed error in source order
+/// (engine 0.3.40+, teptris#249): the recovery pass keeps scanning
+/// after a failure — statement-level, so one broken statement yields
+/// one diagnostic (cascades are suppressed) — and semantic errors
+/// (duplicate keys, redefinitions) are collected too. An empty `Vec`
+/// means the document is valid. The first diagnostic is exactly the
+/// error [`loads`] / [`Document::parse`] returns; those keep raising
+/// the first error (the default parse path is untouched).
+pub fn diagnostics(input: &[u8]) -> Vec<Diagnostic> {
+    diagnostics_with(input, &LoadOptions::default())
+}
+
+/// [`diagnostics`] with explicit load options — e.g.
+/// `LoadOptions::strict_toml_1_0(true)`.
+pub fn diagnostics_with(input: &[u8], opts: &LoadOptions) -> Vec<Diagnostic> {
+    unsafe {
+        // the engine may NUL-terminate strings in the buffer: hand it
+        // a writable copy with the sentinel (the parse_buf contract)
+        let mut buf = input.to_vec();
+        buf.push(0);
+        let c = opts.to_c();
+        let mut d: *mut ffi::teptris_diagnostics = std::ptr::null_mut();
+        ffi::teptris_parse_diagnostics(buf.as_ptr() as *const c_char, input.len(), &c, &mut d);
+        if d.is_null() {
+            return Vec::new();
+        }
+        let n = ffi::teptris_diagnostics_count(d);
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let e = ffi::teptris_diagnostics_at(d, i);
+            if e.is_null() {
+                break;
+            }
+            out.push(diagnostics_from_error(&*e));
+        }
+        ffi::teptris_diagnostics_free(d);
+        out
+    }
 }
 
 /// Format-preserving edit: rewrite exactly the value bytes of one
 /// key = value line; every other byte of the source survives
 /// (comments, blank lines, formatting, CRLF endings). `keypath` may
-/// carry a `[table]` prefix ("t.x" edits x inside [t]); `replacement`
+/// carry a `[table]` prefix ("t.x" edits x inside \[t\]); `replacement`
 /// is the value's TEXT, validated by the engine by parsing
-/// "k = <replacement>". Multiline strings and inline collections
+/// `"k = <replacement>"`. Multiline strings and inline collections
 /// splice too (parse-verified); an absent key is
 /// [`Error`](`TEPTRIS_ERR_STATE`), a malformed span or replacement is
 /// `TEPTRIS_ERR_ARG`. Interior NULs in `keypath`/`replacement` are
@@ -1087,7 +1545,7 @@ pub fn engine_version() -> &'static str {
 
 /// The engine revision the vendored snapshot was cut from, as recorded
 /// in `vendor/teptris/ENGINE_REF` (teptris-rs#99) — e.g.
-/// `refs/tags/v0.3.40 (2c40283…)` for the pinned release plus commit.
+/// `refs/tags/v0.3.41 (d7cc60a…)` for the pinned release plus commit.
 ///
 /// `Some` only under the `vendored` feature: without it the crate
 /// links whatever libteptris the build machine provides
@@ -1096,3 +1554,23 @@ pub fn engine_version() -> &'static str {
 /// Cross-check it against [`engine_version()`] — the vendored snapshot
 /// and the compiled engine must always agree (pinned by build.rs).
 pub const ENGINE_REV: Option<&'static str> = option_env!("TEPTRIS_ENGINE_REV");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builder_document_has_no_sourcemap_and_cannot_emit_preserving() {
+        let doc = build(&Value::Table(Table::from_entries(vec![(
+            "n".to_string(),
+            Value::Integer(7),
+        )])))
+        .unwrap();
+        assert!(doc.sourcemap().is_none());
+        assert!(doc.span("n").is_none());
+        match doc.emit_preserving() {
+            Err(e) => assert_eq!(e.0, ffi::TEPTRIS_ERR_STATE),
+            Ok(_) => panic!("expected ERR_STATE"),
+        }
+    }
+}

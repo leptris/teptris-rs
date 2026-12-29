@@ -53,6 +53,14 @@ pub struct teptris_builder {
 pub struct teptris_writer {
     _private: [u8; 0],
 }
+#[repr(C)]
+pub struct teptris_sourcemap {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct teptris_diagnostics {
+    _private: [u8; 0],
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -80,6 +88,10 @@ pub struct teptris_error {
     pub line: usize,
     pub column: usize,
     pub message: *const c_char,
+    /* E5 machine-readable span: byte offsets into the parse input
+     * (point events: start_offset == end_offset). Appended fields. */
+    pub start_offset: usize,
+    pub end_offset: usize,
 }
 
 #[repr(C)]
@@ -91,6 +103,10 @@ pub struct teptris_options {
 }
 
 pub const TEPTRIS_OPT_STRICT_TOML_1_0: u32 = 1;
+/* Parse with the concrete syntax tree attached (engine 0.3.41,
+ * teptris#252). Without it teptris_document_emit_preserving still
+ * works: it builds the CST from the document's source on first use. */
+pub const TEPTRIS_OPT_CST: u32 = 2;
 
 pub type TeptrisStringStyle = c_int;
 pub const TEPTRIS_STRING_STYLE_LITERAL: c_int = 0;
@@ -402,4 +418,89 @@ extern "C" {
         out_len: *mut usize,
     ) -> TeptrisStatus;
     pub fn teptris_schema_free(sch: *mut teptris_schema);
+}
+
+/* --- source map spans (teptris/teptris.h, engine 0.3.40+, #250) --- */
+
+pub type TeptrisSpanKind = c_int;
+pub const TEPTRIS_SPAN_KEYVALUE: c_int = 1;
+pub const TEPTRIS_SPAN_TABLE: c_int = 2;
+pub const TEPTRIS_SPAN_TABLE_ARRAY: c_int = 3;
+pub const TEPTRIS_SPAN_COMMENT: c_int = 4;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct teptris_span_entry {
+    pub kind: TeptrisSpanKind,
+    pub start_offset: usize,
+    pub end_offset: usize,
+    pub line: usize,
+    pub column: usize,
+    pub key: *const c_char,
+    pub key_len: usize,
+    pub key_start: usize,
+    pub key_end: usize,
+    pub value_start: usize,
+    pub value_end: usize,
+}
+
+extern "C" {
+    pub fn teptris_document_sourcemap(doc: *const teptris_document) -> *mut teptris_sourcemap;
+    pub fn teptris_sourcemap_free(m: *mut teptris_sourcemap);
+    pub fn teptris_sourcemap_count(m: *const teptris_sourcemap) -> usize;
+    pub fn teptris_sourcemap_get(
+        m: *const teptris_sourcemap,
+        i: usize,
+        out: *mut teptris_span_entry,
+    ) -> TeptrisStatus;
+    pub fn teptris_sourcemap_find(
+        m: *const teptris_sourcemap,
+        path: *const c_char,
+        path_len: usize,
+        out: *mut teptris_span_entry,
+    ) -> TeptrisStatus;
+
+    /* --- multi-error diagnostics (teptris#249) --- */
+    pub fn teptris_parse_diagnostics(
+        data: *const c_char,
+        len: usize,
+        opts: *const teptris_options,
+        out: *mut *mut teptris_diagnostics,
+    ) -> TeptrisStatus;
+    pub fn teptris_diagnostics_count(d: *const teptris_diagnostics) -> usize;
+    pub fn teptris_diagnostics_at(d: *const teptris_diagnostics, i: usize) -> *const teptris_error;
+    pub fn teptris_diagnostics_free(d: *mut teptris_diagnostics);
+
+    /* --- format-preserving CST mutation (teptris#252, engine 0.3.41) --- */
+    pub fn teptris_node_set_value(
+        doc: *mut teptris_document,
+        node: *const teptris_node,
+        text: *const c_char,
+        len: usize,
+    ) -> TeptrisStatus;
+    pub fn teptris_node_table_set_value(
+        doc: *mut teptris_document,
+        table: *const teptris_node,
+        key: *const c_char,
+        key_len: usize,
+        text: *const c_char,
+        len: usize,
+    ) -> TeptrisStatus;
+    pub fn teptris_node_table_remove(
+        doc: *mut teptris_document,
+        table: *const teptris_node,
+        key: *const c_char,
+        key_len: usize,
+    ) -> TeptrisStatus;
+    pub fn teptris_node_array_append(
+        doc: *mut teptris_document,
+        array: *const teptris_node,
+        text: *const c_char,
+        len: usize,
+    ) -> TeptrisStatus;
+    pub fn teptris_document_emit_preserving(
+        doc: *const teptris_document,
+        buf: *mut *mut c_char,
+        len: *mut usize,
+    ) -> TeptrisStatus;
 }
