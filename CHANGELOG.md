@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Engine 0.3.41 tooling surface - source-map spans, diagnostics, CST edits, error spans
+
+
+### Other
+
+- Engine 0.3.41 rides - crate 0.4.8
+
+
+### Added
+
 - Engine 0.3.41 rides (crate 0.4.8; the pin and the vendored snapshot move together) - the engine's CST path (teptris#252) is in this tag
 - Source-map spans: `Document::sourcemap() -> Option<Vec<Span>>` with `SpanKind`/`Span`, and `Document::span(path) -> Option<(usize, usize)>` for dotted-path value lookup (#108, teptris#250)
 - Multi-error diagnostics: `diagnostics(&[u8]) -> Vec<Diagnostic>` and `diagnostics_with(&[u8], &LoadOptions)` - every confirmed error in source order; the first equals the default parse error (#109, teptris#249)
