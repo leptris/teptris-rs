@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Engine 0.3.41 rides (crate 0.4.8; the pin and the vendored snapshot move together) - the engine's CST path (teptris#252) is in this tag
+- Source-map spans: `Document::sourcemap() -> Option<Vec<Span>>` with `SpanKind`/`Span`, and `Document::span(path) -> Option<(usize, usize)>` for dotted-path value lookup (#108, teptris#250)
+- Multi-error diagnostics: `diagnostics(&[u8]) -> Vec<Diagnostic>` and `diagnostics_with(&[u8], &LoadOptions)` - every confirmed error in source order; the first equals the default parse error (#109, teptris#249)
+- CST format-preserving edits on `Document`: `set_value`, `table_set`, `table_remove`, `array_append`, `emit_preserving` - parse, mutate, emit with every untouched byte kept (#110, teptris#252)
+- `ParseError` carries the engine E5 byte span: `start_offset` / `end_offset` (#111)
+
+### Added
+
 - Vendored engine snapshot build — no system libteptris needed ([#99](https://github.com/leptris/teptris-rs/pull/99))
 
 

@@ -59,8 +59,8 @@ cargo add teptris --features vendored
 The snapshot is the engine repository's own tree (`src/`, the top-level
 `CMakeLists.txt`, `LICENSE.md`), exported with `git archive` at the
 release recorded in `vendor/teptris/ENGINE_REF`; the build script
-reports it as `teptris::ENGINE_REV` (e.g. `refs/tags/v0.3.40
-(2c40283…)`) and cross-checks the tag against the snapshot's
+reports it as `teptris::ENGINE_REV` (e.g. `refs/tags/v0.3.41
+(d7cc60a…)`) and cross-checks the tag against the snapshot's
 `project(VERSION)`. The engine's own files stay the single source of
 truth: build.rs parses the TU list out of the snapshot's
 `src/CMakeLists.txt`, so a refresh needs no build.rs edits. The
@@ -113,6 +113,37 @@ takes precedence — `TEPTRIS_LIB_PATH` is ignored.
   parse-verified spans; the replacement is the value's TEXT, validated
   by the engine. Absent key → `ERR_STATE`; malformed span/replacement
   → `ERR_ARG`.
+* `Document::sourcemap()` + `Document::span(path)` (engine 0.3.40+,
+  teptris#250) — the byte-exact source map: one `Span` per statement
+  in source order (key/value line, `[table]` / `[[array-of-tables]]`
+  header, comment), with the statement's `start..end`, 1-based
+  `line`/`column`, the key text as written (`key`, `key_start`,
+  `key_end`) and the value range (`value_start`, `value_end`, key/value
+  lines only). `span(path)` returns the `(start, end)` value bytes of
+  the key/value statement at a dotted path (`edit_scalar`'s textual
+  path rules — an optional `[section]` prefix, bare and quoted
+  components). `None` for a document with no source (builder-built).
+* `Document::set_value`, `Document::table_set`,
+  `Document::table_remove`, `Document::array_append`,
+  `Document::emit_preserving` (engine 0.3.41+, teptris#252) — the CST
+  format-preserving edit face: mutate the parsed document node by node
+  (values are TOML TEXT validated by the engine; a rejected text is
+  `ERR_ARG` and leaves the document unchanged) and `emit_preserving()`
+  writes the ORIGINAL source bytes back for every untouched statement —
+  comments, blank lines, indentation, spacing, trailing comments and
+  CRLF endings survive. Paths are dotted keys (bare, basic/literal
+  quoted, and a decimal component indexes an array); the empty path is
+  the root table for `table_set`. Sections are structure: replacing,
+  removing or appending one is `ERR_ARG`; an absent key on remove is
+  `ERR_STATE`; `emit_preserving` is `ERR_STATE` for a builder document
+  or an inserted key with no statement anchor (the implicit parent of
+  `[a.b]`).
+* `diagnostics(&[u8])` / `diagnostics_with(&[u8], &LoadOptions)`
+  (engine 0.3.40+, teptris#249) — the multi-error parse: every
+  confirmed `Diagnostic` in source order (`status`, 1-based
+  `line`/`column`, `message`, `span`), empty for a valid document.
+  `loads`/`Document::parse` keep raising the first error; the first
+  diagnostic equals it.
 * `walk_borrowed(&Document)` (0.3.13+) — the zero-materialization
   Descriptor read: `PlanResult`/`PlanTable` typed getters over the
   engine result view, including `aot_table(name, i)` for borrowed
@@ -121,7 +152,9 @@ takes precedence — `TEPTRIS_LIB_PATH` is ignored.
   once, materialize only the planned keys in ONE native pass
   (`PlanRow::scalar/collection/raw/nested`); unplanned keys are never
   touched, MISSING rows are absent.
-* `ParseError` carries `message` + 1-based `line`/`column`.
+* `ParseError` carries `message` + 1-based `line`/`column` + the E5
+  byte span `start_offset`/`end_offset` (a point span: `start ==
+  end` is the offset of the offending position into the parse input).
 
 == Descriptor plans
 
