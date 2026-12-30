@@ -338,3 +338,182 @@ fn rejections() {
     doc2.table_set("a", "c", "1").unwrap();
     assert_eq!(doc2.emit_preserving().unwrap_err().0, ERR_STATE);
 }
+
+fn assert_round_trip(doc: &Document, preserved: &str) {
+    let reparsed = Document::parse(preserved.as_bytes()).unwrap();
+    assert_eq!(
+        reparsed.to_toml_string().unwrap(),
+        doc.to_toml_string().unwrap(),
+        "the preserving emit parses to the mutated DOM's canonical TOML"
+    );
+    assert_eq!(
+        reparsed.to_value().unwrap(),
+        doc.to_value().unwrap(),
+        "the preserving emit parses to the mutated DOM"
+    );
+    assert_eq!(
+        doc.emit_preserving().unwrap(),
+        preserved,
+        "the preserving emitter is idempotent"
+    );
+}
+
+#[test]
+fn rename_key_round_trips() {
+    let src = "# top\na = 1  # keep\n[t]\nx = 2\ny = 3\n";
+    let mut doc = Document::parse(src.as_bytes()).unwrap();
+    doc.rename_key("", "a", "b").unwrap();
+    doc.rename_key("t", "x", "z").unwrap();
+    doc.rename_key("t", "y", "my key").unwrap();
+    let preserved = doc.emit_preserving().unwrap();
+    assert_eq!(
+        preserved,
+        "# top\nb = 1  # keep\n[t]\nz = 2\n'my key' = 3\n"
+    );
+    assert_round_trip(&doc, &preserved);
+    assert_eq!(
+        doc.get("t.z").unwrap(),
+        Some(Value::Integer(2)),
+        "the DOM key moved"
+    );
+    assert_eq!(doc.get("t.x").unwrap(), None);
+
+    /* a dotted key line replaces only its last component */
+    let mut doc2 = Document::parse("[d]\na.b = 1  # c\n".as_bytes()).unwrap();
+    doc2.rename_key("d.a", "b", "c").unwrap();
+    let preserved2 = doc2.emit_preserving().unwrap();
+    assert_eq!(preserved2, "[d]\na.c = 1  # c\n");
+    assert_round_trip(&doc2, &preserved2);
+
+    /* same decoded name on a quoted key is a no-op that keeps the spelling */
+    let mut doc3 = Document::parse("[t]\n\"k\" = 1\n".as_bytes()).unwrap();
+    doc3.rename_key("t", "k", "k").unwrap();
+    assert_eq!(doc3.emit_preserving().unwrap(), "[t]\n\"k\" = 1\n");
+
+    /* renaming a quoted key to a bare-able name spells it bare */
+    doc3.rename_key("t", "k", "m").unwrap();
+    assert_eq!(doc3.emit_preserving().unwrap(), "[t]\nm = 1\n");
+
+    /* an inline-table member re-emits its enclosing value */
+    let mut doc4 = Document::parse("t = { a = 1, b = 2 }  # keep\nz = 0\n".as_bytes()).unwrap();
+    doc4.rename_key("t", "a", "c").unwrap();
+    let preserved4 = doc4.emit_preserving().unwrap();
+    assert_eq!(preserved4, "t = {c = 1, b = 2}  # keep\nz = 0\n");
+    assert_round_trip(&doc4, &preserved4);
+    assert_eq!(
+        doc4.get("t.c").unwrap(),
+        Some(Value::Integer(1)),
+        "inline table member renamed"
+    );
+
+    /* a freshly inserted key re-emits under its new name */
+    let mut doc5 = Document::parse("a = 1\n".as_bytes()).unwrap();
+    doc5.table_set("", "x", "2").unwrap();
+    doc5.rename_key("", "x", "y").unwrap();
+    assert_eq!(doc5.emit_preserving().unwrap(), "a = 1\ny = 2\n");
+}
+
+#[test]
+fn rename_key_rejections() {
+    let src = "top = 1\n[t]\nx = 1\ny = 2\n[t.sub]\ns = 1\n";
+    let mut doc = Document::parse(src.as_bytes()).unwrap();
+    /* invalid new_key */
+    assert_eq!(err_code(doc.rename_key("t", "x", "")), ERR_ARG);
+    assert_eq!(err_code(doc.rename_key("t", "x", "bad\u{0001}")), ERR_ARG);
+    /* collision with an existing key of the same table */
+    assert_eq!(err_code(doc.rename_key("t", "x", "y")), ERR_ARG);
+    /* a section value is structure, not a key */
+    assert_eq!(err_code(doc.rename_key("t", "sub", "other")), ERR_ARG);
+    /* absent key */
+    assert_eq!(err_code(doc.rename_key("t", "nope", "z")), ERR_STATE);
+    /* unresolved / malformed / non-table table_path */
+    assert_eq!(err_code(doc.rename_key("missing", "x", "z")), ERR_STATE);
+    assert_eq!(err_code(doc.rename_key("t..x", "x", "z")), ERR_ARG);
+    assert_eq!(err_code(doc.rename_key("top", "x", "z")), ERR_ARG);
+    assert_eq!(err_code(doc.rename_key("t.x", "x", "z")), ERR_ARG);
+
+    /* every rejection left the document untouched */
+    assert_eq!(doc.emit_preserving().unwrap(), src);
+}
+
+#[test]
+fn remove_table_round_trips() {
+    let src = "# before\ntop = 1\n\n[t]  # header comment\nx = 1\n[t.sub]\ny = 2\n\n[u]\nz = 3\n";
+    let mut doc = Document::parse(src.as_bytes()).unwrap();
+    doc.remove_table("t").unwrap();
+    let preserved = doc.emit_preserving().unwrap();
+    assert_eq!(preserved, "# before\ntop = 1\n\n\n[u]\nz = 3\n");
+    assert_round_trip(&doc, &preserved);
+    assert_eq!(doc.get("t").unwrap(), None);
+    assert_eq!(doc.get("u.z").unwrap(), Some(Value::Integer(3)));
+    /* removal is not idempotent: the path no longer resolves */
+    assert_eq!(err_code(doc.remove_table("t")), ERR_STATE);
+
+    /* a sub-table alone */
+    let mut doc2 = Document::parse(src.as_bytes()).unwrap();
+    doc2.remove_table("t.sub").unwrap();
+    let preserved2 = doc2.emit_preserving().unwrap();
+    assert_eq!(
+        preserved2,
+        "# before\ntop = 1\n\n[t]  # header comment\nx = 1\n\n[u]\nz = 3\n"
+    );
+    assert_round_trip(&doc2, &preserved2);
+
+    /* standalone comments and blank lines inside the region stay */
+    let mut doc3 =
+        Document::parse("[t]\na = 1\n# inside\n\nb = 2\n[u]\nc = 3\n".as_bytes()).unwrap();
+    doc3.remove_table("t").unwrap();
+    let preserved3 = doc3.emit_preserving().unwrap();
+    assert_eq!(preserved3, "# inside\n\n[u]\nc = 3\n");
+    assert_round_trip(&doc3, &preserved3);
+}
+
+#[test]
+fn remove_table_array_of_tables() {
+    let aot = "[[items]]\nsku = \"A\"\n[[items]]\nsku = \"B\"\n";
+
+    let mut doc = Document::parse(aot.as_bytes()).unwrap();
+    doc.remove_table("items.1").unwrap();
+    let preserved = doc.emit_preserving().unwrap();
+    assert_eq!(preserved, "[[items]]\nsku = \"A\"\n");
+    assert_round_trip(&doc, &preserved);
+    assert_eq!(
+        doc.get("items")
+            .unwrap()
+            .and_then(|v| v.as_array().map(|a| a.len())),
+        Some(1)
+    );
+
+    /* the whole [[..]] array node removes every element */
+    let mut doc2 = Document::parse(aot.as_bytes()).unwrap();
+    doc2.remove_table("items").unwrap();
+    let preserved2 = doc2.emit_preserving().unwrap();
+    assert_eq!(preserved2, "");
+    assert_round_trip(&doc2, &preserved2);
+
+    /* removing the last element drops the zero-element array entry */
+    let mut doc3 = Document::parse("[[items]]\nx = 1\n".as_bytes()).unwrap();
+    doc3.remove_table("items.0").unwrap();
+    let preserved3 = doc3.emit_preserving().unwrap();
+    assert_eq!(preserved3, "");
+    assert_round_trip(&doc3, &preserved3);
+    assert_eq!(doc3.to_toml_string().unwrap(), "");
+}
+
+#[test]
+fn remove_table_rejections() {
+    let src = "top = 1\ninline = { a = 1 }\n[t]\nx = 1\n[d]\na.b = 1\n[a.b]\nz = 1\n";
+    let mut doc = Document::parse(src.as_bytes()).unwrap();
+    /* root, scalar, inline table */
+    assert_eq!(err_code(doc.remove_table("")), ERR_ARG);
+    assert_eq!(err_code(doc.remove_table("top")), ERR_ARG);
+    assert_eq!(err_code(doc.remove_table("inline")), ERR_ARG);
+    /* implicit parent and dotted-key intermediate: no header to remove */
+    assert_eq!(err_code(doc.remove_table("a")), ERR_ARG);
+    assert_eq!(err_code(doc.remove_table("d.a")), ERR_ARG);
+    /* absent and malformed paths */
+    assert_eq!(err_code(doc.remove_table("missing")), ERR_STATE);
+    assert_eq!(err_code(doc.remove_table("d..a")), ERR_ARG);
+
+    assert_eq!(doc.emit_preserving().unwrap(), src);
+}

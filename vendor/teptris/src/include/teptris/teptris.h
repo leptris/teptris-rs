@@ -255,6 +255,76 @@ TEPTRIS_API teptris_status teptris_node_array_append(teptris_document *doc,
                                          const teptris_node *array,
                                          const char *text, size_t len);
 
+/* Rename a key in `table` (issue #260), keeping its value and the
+ * line's other bytes. `key` and `new_key` are decoded key names (the
+ * byte name, not its TOML spelling; the same contract as
+ * teptris_node_table_remove's `key`). `new_key` must be a non-empty,
+ * valid UTF-8 name without control bytes other than tab
+ * (TEPTRIS_ERR_ARG otherwise); renaming a key to its own decoded name
+ * is TEPTRIS_ERR_OK and changes nothing.
+ *
+ * The DOM entry's key, hash and probe index are updated, so
+ * teptris_document_emit shows the new name; when the document has
+ * source, the defining statement's key is edited in place:
+ *   - a `key = value` line has its key text replaced with the
+ *     canonical TOML spelling of new_key (bare when possible, quoted
+ *     otherwise; spacing before '=', the value bytes and any trailing
+ *     comment are kept);
+ *   - a dotted key line (`a.b = 1`) has only its last component
+ *     replaced;
+ *   - a member of an inline table, and a fresh key inserted by
+ *     teptris_node_table_set_value, has no key token of its own: the
+ *     inline table re-emits wholesale (canonical), and a fresh key is
+ *     emitted under the new name;
+ *   - a quoted key whose decoded name is unchanged keeps its original
+ *     spelling.
+ * The source is left untouched when the document has no source (built
+ * through the builder); the canonical emit still reflects the rename.
+ *
+ * Errors: TEPTRIS_ERR_ARG on NULL arguments, a non-table `table`, an
+ * invalid new_key, a `key` whose value is a section (a non-inline table
+ * or an array of tables: structure, not a key), or a new_key that
+ * collides with an existing key of the same table;
+ * TEPTRIS_ERR_STATE on an absent `key`, a table that does not belong
+ * to `doc`, or a document that failed to parse; TEPTRIS_ERR_ALLOC on
+ * allocation failure. A rejected rename leaves the document untouched. */
+TEPTRIS_API teptris_status teptris_node_table_rename_key(
+    teptris_document *doc, const teptris_node *table, const char *key,
+    size_t key_len, const char *new_key, size_t new_key_len);
+
+/* Remove a section table (`[t]`) or an array-of-tables element
+ * (`[[t]]`) and its whole subtree (issue #260), format-preserving. An
+ * array-of-tables array node is accepted too and removes the whole
+ * `[[t]]` section (every element).
+ *   - the DOM entry is removed from its parent table (an
+ *     array-of-tables element is removed from its array; an element
+ *     that empties the array also removes the array's entry, since a
+ *     zero-element [[section]] has no TOML spelling);
+ *   - in a document with source, every header statement and every
+ *     key/value statement of the table's region and of its descendant
+ *     section regions (sub-tables, array-of-tables elements) is dropped
+ *     from teptris_document_emit_preserving's output over the
+ *     statement's whole line extent (trailing comments included);
+ *     standalone comment lines and blank lines between statements stay,
+ *     as with teptris_node_table_remove;
+ *   - empty implicit ancestor tables created only by the removed header
+ *     path are pruned with it, so the canonical emit and the preserving
+ *     emit's parse agree;
+ *   - the canonical teptris_document_emit shows the updated DOM.
+ * A source-less document (built through the builder) is updated in the
+ * DOM only; its preserving emit is already TEPTRIS_ERR_STATE.
+ *
+ * Errors: TEPTRIS_ERR_ARG on NULL arguments, a non-table node (other
+ * than an array-of-tables array), the root, an inline table, or a
+ * table that is not an explicit section (an implicit parent or a
+ * dotted-key intermediate: no header to remove); TEPTRIS_ERR_STATE on
+ * a node that does not belong to `doc` (including one already removed:
+ * removal is not idempotent) or a document that failed to parse;
+ * TEPTRIS_ERR_ALLOC on allocation failure. A rejected removal leaves
+ * the document untouched. */
+TEPTRIS_API teptris_status teptris_document_table_remove(
+    teptris_document *doc, const teptris_node *table);
+
 /* Emit the document over its own source bytes: every statement a
  * mutator did not touch is written back byte-for-byte — comments,
  * blank lines, indentation, spacing around '=', trailing comments and
@@ -328,6 +398,77 @@ TEPTRIS_API teptris_status teptris_sourcemap_get(
 TEPTRIS_API teptris_status teptris_sourcemap_find(
     const teptris_sourcemap *m, const char *path, size_t path_len,
     teptris_span_entry *out);
+
+/* ------------------------------------------- path lookup + node spans --
+ * One engine-owned TOML key-path grammar (issue #259), shared by every
+ * binding's get(path) and span(path):
+ *
+ *   path      = ws [ component *( ws "." ws component ) ] ws
+ *   component = bare-key | basic-string | literal-string | decimal-index
+ *
+ *   bare-key        [A-Za-z0-9_-]+ (the TOML bare-key alphabet).
+ *   basic-string    single-line TOML basic string "..." with its escapes
+ *                   decoded (\b \t \n \f \r \" \\ \e \xNN \uXXXX
+ *                   \UXXXXXXXX — the TOML 1.1 superset, independent of
+ *                   TEPTRIS_OPT_STRICT_TOML_1_0).
+ *   literal-string  single-line TOML literal string '...' (no escapes).
+ *   decimal-index   an unquoted run of ASCII digits, applied when the
+ *                   current node is an array (plain arrays and arrays of
+ *                   tables: "items.0.sku", "arr.2"). Leading zeros are
+ *                   accepted; an overflow or an out-of-range index is
+ *                   TEPTRIS_ERR_STATE. A token like "-1" is a bare key,
+ *                   not an index: it addresses a table member named
+ *                   "-1" and is a key-into-array error on an array.
+ *
+ * Resolution is kind-driven: on a table every component is a key (a
+ * member literally named "0" is addressed by `0`; a quoted component is
+ * always a key, so `arr."0"` is a key into an array and does not
+ * resolve); on an array only a decimal-index component resolves. A
+ * quoted component with invalid TOML string syntax (bad escape, invalid
+ * unicode scalar, raw newline/control byte, unterminated) and an empty
+ * component (`a..b`, `.a`, `a.`) make the path malformed. `ws` is space
+ * or tab, ignored around components and dots; an empty (or
+ * whitespace-only) path addresses the starting node.
+ *
+ * Looking up from a document starts at the root table; teptris_node_lookup
+ * starts at any table or array node (an empty path returns that node
+ * itself; a scalar starting node is TEPTRIS_ERR_ARG). Both write the
+ * addressed node (document-owned) to *out and set *out to NULL on
+ * failure.
+ *
+ * Error mapping:
+ *   TEPTRIS_ERR_ARG    NULL argument, malformed path, or a starting node
+ *                      that is not a table or array.
+ *   TEPTRIS_ERR_STATE  the path does not resolve: absent key, index out
+ *                      of range or overflow, index into a non-array,
+ *                      key into an array, descending into a scalar; or a
+ *                      document with no usable root (the parse failed).
+ *   TEPTRIS_ERR_ALLOC  allocation failure.
+ */
+TEPTRIS_API teptris_status teptris_document_lookup(const teptris_document *doc,
+                                       const char *path, size_t path_len,
+                                       const teptris_node **out);
+TEPTRIS_API teptris_status teptris_node_lookup(const teptris_node *node,
+                                   const char *path, size_t path_len,
+                                   const teptris_node **out);
+
+/* Source span of the statement that directly defines `node`:
+ *   - a key/value statement's value node (scalar, inline table, inline
+ *     array): its value bytes [value_start, value_end);
+ *   - a section table ([t]) or an array-of-tables element ([[t]]): its
+ *     header statement's bytes [start, end).
+ * TEPTRIS_ERR_STATE for a node with no statement of its own (the root,
+ * implicit or dotted tables, the array node of a [[..]] section,
+ * elements inside arrays or inline tables), a document with no source
+ * (built through the builder), a document that failed to parse, or a
+ * node that does not belong to `doc`. The parse attaches the concrete
+ * syntax tree with TEPTRIS_OPT_CST; without the flag (and from a batch
+ * parse) it is built lazily on first use. TEPTRIS_ERR_ARG on a NULL
+ * argument; TEPTRIS_ERR_ALLOC on allocation failure. On success [*start,
+ * *end) are byte offsets into the parse input; on failure both are 0. */
+TEPTRIS_API teptris_status teptris_document_node_span(
+    const teptris_document *doc, const teptris_node *node, size_t *start,
+    size_t *end);
 
 /* --------------------------------------------------------- diagnostics --
  * Multi-error parse (issue #249): the recovery pass records EVERY error

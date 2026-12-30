@@ -25,3 +25,15 @@ fn engine_rev_agrees_with_the_linked_engine_version() {
         "the dynamic build cannot know the engine revision"
     );
 }
+
+#[test]
+fn engine_version_is_the_pinned_release() {
+    assert_eq!(teptris::engine_version(), "0.3.42");
+    #[cfg(feature = "vendored")]
+    assert!(
+        teptris::ENGINE_REV
+            .expect("vendored builds report ENGINE_REV")
+            .starts_with("refs/tags/v0.3.42 "),
+        "the vendored snapshot is the v0.3.42 release"
+    );
+}
