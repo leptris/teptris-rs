@@ -498,9 +498,41 @@ extern "C" {
         text: *const c_char,
         len: usize,
     ) -> TeptrisStatus;
+    pub fn teptris_node_table_rename_key(
+        doc: *mut teptris_document,
+        table: *const teptris_node,
+        key: *const c_char,
+        key_len: usize,
+        new_key: *const c_char,
+        new_key_len: usize,
+    ) -> TeptrisStatus;
+    pub fn teptris_document_table_remove(
+        doc: *mut teptris_document,
+        table: *const teptris_node,
+    ) -> TeptrisStatus;
     pub fn teptris_document_emit_preserving(
         doc: *const teptris_document,
         buf: *mut *mut c_char,
         len: *mut usize,
+    ) -> TeptrisStatus;
+
+    /* --- engine path lookup + node spans (teptris#259, engine 0.3.42) --- */
+    pub fn teptris_document_lookup(
+        doc: *const teptris_document,
+        path: *const c_char,
+        path_len: usize,
+        out: *mut *const teptris_node,
+    ) -> TeptrisStatus;
+    pub fn teptris_node_lookup(
+        node: *const teptris_node,
+        path: *const c_char,
+        path_len: usize,
+        out: *mut *const teptris_node,
+    ) -> TeptrisStatus;
+    pub fn teptris_document_node_span(
+        doc: *const teptris_document,
+        node: *const teptris_node,
+        start: *mut usize,
+        end: *mut usize,
     ) -> TeptrisStatus;
 }

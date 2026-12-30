@@ -530,6 +530,36 @@ impl Document {
         }
     }
 
+    /// The value at a TOML key `path` (engine 0.3.42+, teptris#259) as
+    /// an owned [`Value`]: `Ok(Some(value))` when the path resolves,
+    /// `Ok(None)` when it does not (absent key, out-of-range index,
+    /// descending into a scalar), and `Err(Error(TEPTRIS_ERR_ARG))`
+    /// when the path itself is malformed.
+    ///
+    /// The path grammar is the engine's own: dotted components —
+    /// bare keys (`a.b`), basic-quoted (`"a.b"`, escapes decoded,
+    /// including the TOML 1.1 `\e` / `\xNN` forms) or literal-quoted
+    /// (`'k'`) — and a 0-based decimal index into an array or an array
+    /// of tables (`items.0.sku`, `arr.2`). Whitespace around
+    /// components and dots is ignored; the empty path is the root
+    /// table.
+    pub fn get(&self, path: &str) -> Result<Option<Value>, Error> {
+        unsafe {
+            let mut node: *const ffi::teptris_node = std::ptr::null();
+            let st = ffi::teptris_document_lookup(
+                self.ptr,
+                path.as_ptr() as *const c_char,
+                path.len(),
+                &mut node,
+            );
+            match st {
+                ffi::TEPTRIS_OK => node_to_value(node).map(Some),
+                ffi::TEPTRIS_ERR_STATE => Ok(None),
+                other => Err(Error(other)),
+            }
+        }
+    }
+
     /// Canonical TOML (deterministic; parse(emit(d)) == d).
     pub fn to_toml_string(&self) -> Result<String, Error> {
         self.emit_str(Mode::Toml)
@@ -608,23 +638,23 @@ impl Document {
         }
     }
 
-    /// The value byte range `(start, end)` of the key/value statement
-    /// whose dotted path matches `path` — same textual path rules as
-    /// [`edit_scalar`] (an optional `[section]` prefix, bare and quoted
-    /// components) — or `None` when no statement matches. Use
-    /// [`Document::sourcemap`] for the full statement list.
+    /// The source byte range `(start, end)` of the statement that
+    /// directly defines the node at `path` (engine 0.3.42+, teptris#259
+    /// / teptris#250): the value bytes of a key/value statement, or the
+    /// header bytes of a `[table]` / `[[array-of-tables]]` section
+    /// (an array-indexed path like `items.0.sku` resolves to its value
+    /// span). `None` when `path` does not resolve or the node has no
+    /// statement of its own (the root, implicit or dotted tables,
+    /// elements inside arrays or inline tables, a builder document).
+    /// Use [`Document::sourcemap`] for the full statement list.
     pub fn span(&self, path: &str) -> Option<(usize, usize)> {
         unsafe {
-            let m = ffi::teptris_document_sourcemap(self.ptr);
-            if m.is_null() {
-                return None;
-            }
-            let mut e: ffi::teptris_span_entry = std::mem::zeroed();
-            let st =
-                ffi::teptris_sourcemap_find(m, path.as_ptr() as *const c_char, path.len(), &mut e);
-            ffi::teptris_sourcemap_free(m);
+            let node = lookup_node(self.ptr, path).ok()?;
+            let mut start: usize = 0;
+            let mut end: usize = 0;
+            let st = ffi::teptris_document_node_span(self.ptr, node, &mut start, &mut end);
             if st == ffi::TEPTRIS_OK {
-                Some((e.value_start, e.value_end))
+                Some((start, end))
             } else {
                 None
             }
@@ -658,13 +688,15 @@ impl Document {
     /// exactly as it was; a section (a `[table]` table or a
     /// `[[array-of-tables]]` array) or the root is `TEPTRIS_ERR_ARG`.
     ///
-    /// Path syntax: dotted TOML key components — bare (`a.b`), basic
+    /// Path syntax is the engine's TOML path grammar (engine 0.3.42+,
+    /// teptris#259): dotted components — bare keys (`a.b`), basic
     /// quoted (`"a.b".c`, escapes decoded) or literal quoted
-    /// (`'k'.x`); inside an array a component is a decimal index
-    /// (`items.0.x`). The empty path is the root table.
+    /// (`'k'.x`) — and a decimal index inside an array or array of
+    /// tables (`items.0.x`). Whitespace around components and dots is
+    /// ignored; the empty path is the root table.
     pub fn set_value(&mut self, path: &str, text: &str) -> Result<(), Error> {
         unsafe {
-            let node = resolve_path(self.ptr, path)?;
+            let node = lookup_node(self.ptr, path)?;
             self.ensure_cst();
             check(ffi::teptris_node_set_value(
                 self.ptr,
@@ -684,7 +716,7 @@ impl Document {
     /// [`Document::set_value`].
     pub fn table_set(&mut self, path: &str, key: &str, text: &str) -> Result<(), Error> {
         unsafe {
-            let table = resolve_path(self.ptr, path)?;
+            let table = lookup_node(self.ptr, path)?;
             self.ensure_cst();
             check(ffi::teptris_node_table_set_value(
                 self.ptr,
@@ -705,7 +737,7 @@ impl Document {
     /// as in [`Document::set_value`].
     pub fn table_remove(&mut self, path: &str, key: &str) -> Result<(), Error> {
         unsafe {
-            let table = resolve_path(self.ptr, path)?;
+            let table = lookup_node(self.ptr, path)?;
             self.ensure_cst();
             check(ffi::teptris_node_table_remove(
                 self.ptr,
@@ -723,7 +755,7 @@ impl Document {
     /// path that is not an array.
     pub fn array_append(&mut self, path: &str, text: &str) -> Result<(), Error> {
         unsafe {
-            let array = resolve_path(self.ptr, path)?;
+            let array = lookup_node(self.ptr, path)?;
             self.ensure_cst();
             check(ffi::teptris_node_array_append(
                 self.ptr,
@@ -731,6 +763,64 @@ impl Document {
                 text.as_ptr() as *const c_char,
                 text.len(),
             ))
+        }
+    }
+
+    /// Rename `key` in the table at `table_path` to `new_key`
+    /// (engine 0.3.42+, teptris#260), format-preserving: `key` and
+    /// `new_key` are decoded key names (the byte name, not its TOML
+    /// spelling). The value and the line's other bytes are kept — a
+    /// `key = value` line's key text becomes the canonical TOML
+    /// spelling of `new_key`, a dotted key line replaces only its last
+    /// component, a quoted key whose decoded name is unchanged keeps
+    /// its original spelling, and an inline-table member re-emits its
+    /// enclosing value wholesale. Renaming to the same decoded name is
+    /// a no-op.
+    ///
+    /// `TEPTRIS_ERR_ARG` on an invalid `new_key` (empty, control bytes
+    /// other than tab), a `new_key` that collides with an existing key
+    /// of the same table, a `key` whose value is a section (a
+    /// non-inline table or an array of tables), or a `table_path`
+    /// that resolves to a non-table; `TEPTRIS_ERR_STATE` on an absent
+    /// `key` or an unresolved `table_path`. Path syntax as in
+    /// [`Document::set_value`].
+    pub fn rename_key(&mut self, table_path: &str, key: &str, new_key: &str) -> Result<(), Error> {
+        unsafe {
+            let table = lookup_node(self.ptr, table_path)?;
+            self.ensure_cst();
+            check(ffi::teptris_node_table_rename_key(
+                self.ptr,
+                table,
+                key.as_ptr() as *const c_char,
+                key.len(),
+                new_key.as_ptr() as *const c_char,
+                new_key.len(),
+            ))
+        }
+    }
+
+    /// Remove the section at `path` — a `[table]` or an
+    /// `[[array-of-tables]]` element, or the `[[..]]` array node
+    /// itself (removing every element) — and its whole subtree,
+    /// format-preserving (engine 0.3.42+, teptris#260). Every header
+    /// and key/value statement of the section's region and its
+    /// descendant section regions is dropped whole-line (trailing
+    /// comments included); standalone comments and blank lines between
+    /// statements stay, and empty implicit ancestor tables created only
+    /// by the removed header path are pruned. A builder document is
+    /// updated in the DOM only.
+    ///
+    /// `TEPTRIS_ERR_ARG` on the root, an inline table, a scalar or
+    /// non-section node, an implicit parent or dotted-key intermediate
+    /// table (no header to remove), or a malformed `path`;
+    /// `TEPTRIS_ERR_STATE` on an unresolved `path` (including one
+    /// already removed — removal is not idempotent). Path syntax as in
+    /// [`Document::set_value`].
+    pub fn remove_table(&mut self, path: &str) -> Result<(), Error> {
+        unsafe {
+            let table = lookup_node(self.ptr, path)?;
+            self.ensure_cst();
+            check(ffi::teptris_document_table_remove(self.ptr, table))
         }
     }
 
@@ -755,136 +845,23 @@ impl Document {
     }
 }
 
-/// Split a dotted key path into its components: bare keys, basic
-/// quoted strings (escapes decoded) and literal quoted strings;
-/// whitespace around the dots is skipped. The empty path is zero
-/// components (the root table).
-fn split_path(path: &str) -> Result<Vec<String>, Error> {
-    let bad = || Error(ffi::TEPTRIS_ERR_ARG);
-    if path.is_empty() {
-        return Ok(Vec::new());
-    }
-    fn skip_ws(it: &mut std::iter::Peekable<std::str::CharIndices<'_>>) {
-        while let Some(&(_, c)) = it.peek() {
-            if c == ' ' || c == '\t' {
-                it.next();
-            } else {
-                break;
-            }
-        }
-    }
-    let mut it = path.char_indices().peekable();
-    let mut comps = Vec::new();
-    loop {
-        skip_ws(&mut it);
-        let c = it.next().ok_or_else(bad)?.1;
-        if c == '.' {
-            return Err(bad()); /* empty component */
-        }
-        let comp = match c {
-            '"' => {
-                let mut s = String::new();
-                loop {
-                    let ch = it.next().ok_or_else(bad)?.1;
-                    match ch {
-                        '"' => break,
-                        '\\' => {
-                            let esc = it.next().ok_or_else(bad)?.1;
-                            match esc {
-                                '"' => s.push('"'),
-                                '\\' => s.push('\\'),
-                                'b' => s.push('\u{0008}'),
-                                't' => s.push('\t'),
-                                'n' => s.push('\n'),
-                                'f' => s.push('\u{000C}'),
-                                'r' => s.push('\r'),
-                                'u' | 'U' => {
-                                    let n = if esc == 'u' { 4 } else { 8 };
-                                    let mut hex = String::new();
-                                    for _ in 0..n {
-                                        hex.push(it.next().ok_or_else(bad)?.1);
-                                    }
-                                    let cp = u32::from_str_radix(&hex, 16).map_err(|_| bad())?;
-                                    s.push(char::from_u32(cp).ok_or_else(bad)?);
-                                }
-                                _ => return Err(bad()),
-                            }
-                        }
-                        other => s.push(other),
-                    }
-                }
-                s
-            }
-            '\'' => {
-                let mut s = String::new();
-                loop {
-                    let ch = it.next().ok_or_else(bad)?.1;
-                    if ch == '\'' {
-                        break;
-                    }
-                    s.push(ch);
-                }
-                s
-            }
-            _ => {
-                let mut s = String::new();
-                s.push(c);
-                while let Some(&(_, ch)) = it.peek() {
-                    if ch == '.' || ch == ' ' || ch == '\t' {
-                        break;
-                    }
-                    s.push(ch);
-                    it.next();
-                }
-                s
-            }
-        };
-        comps.push(comp);
-        skip_ws(&mut it);
-        match it.next() {
-            None => break,
-            Some((_, '.')) => continue,
-            Some(_) => return Err(bad()),
-        }
-    }
-    Ok(comps)
-}
-
-/// Resolve a dotted path against the DOM, walking from the root table.
-/// A component is a table key; inside an array it is a decimal index.
-/// Absent keys / out-of-range indexes / non-container hops are
-/// `TEPTRIS_ERR_STATE`; a malformed path is `TEPTRIS_ERR_ARG`.
+/// Resolve a TOML path against the document's root through the
+/// engine's path grammar (`teptris_document_lookup`, engine 0.3.42+,
+/// teptris#259): bare / basic-quoted / literal-quoted key components
+/// and 0-based decimal indices into arrays and arrays of tables. A
+/// malformed path is `TEPTRIS_ERR_ARG`; an unresolvable path is
+/// `TEPTRIS_ERR_STATE`.
 ///
 /// # Safety
 /// `doc` must be a live document pointer.
-unsafe fn resolve_path(
-    doc: *mut ffi::teptris_document,
+unsafe fn lookup_node(
+    doc: *const ffi::teptris_document,
     path: &str,
 ) -> Result<*const ffi::teptris_node, Error> {
-    let comps = split_path(path)?;
-    let mut node: *const ffi::teptris_node = ffi::teptris_document_root(doc);
-    for comp in &comps {
-        if node.is_null() {
-            return Err(Error(ffi::TEPTRIS_ERR_STATE));
-        }
-        node = match ffi::teptris_node_kind(node) {
-            ffi::TEPTRIS_TABLE => {
-                ffi::teptris_node_table_get(node, comp.as_ptr() as *const c_char, comp.len())
-            }
-            ffi::TEPTRIS_ARRAY => {
-                let idx: usize = comp.parse().map_err(|_| Error(ffi::TEPTRIS_ERR_STATE))?;
-                if idx >= ffi::teptris_node_array_length(node) {
-                    std::ptr::null()
-                } else {
-                    ffi::teptris_node_array_at(node, idx)
-                }
-            }
-            _ => std::ptr::null(),
-        };
-        if node.is_null() {
-            return Err(Error(ffi::TEPTRIS_ERR_STATE));
-        }
-    }
+    let mut node: *const ffi::teptris_node = std::ptr::null();
+    let st =
+        ffi::teptris_document_lookup(doc, path.as_ptr() as *const c_char, path.len(), &mut node);
+    check(st)?;
     Ok(node)
 }
 
@@ -1545,7 +1522,7 @@ pub fn engine_version() -> &'static str {
 
 /// The engine revision the vendored snapshot was cut from, as recorded
 /// in `vendor/teptris/ENGINE_REF` (teptris-rs#99) — e.g.
-/// `refs/tags/v0.3.41 (d7cc60a…)` for the pinned release plus commit.
+/// `refs/tags/v0.3.42 (fbefd9c…)` for the pinned release plus commit.
 ///
 /// `Some` only under the `vendored` feature: without it the crate
 /// links whatever libteptris the build machine provides

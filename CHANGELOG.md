@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Multi-error diagnostics: `diagnostics(&[u8]) -> Vec<Diagnostic>` and `diagnostics_with(&[u8], &LoadOptions)` - every confirmed error in source order; the first equals the default parse error (#109, teptris#249)
 - CST format-preserving edits on `Document`: `set_value`, `table_set`, `table_remove`, `array_append`, `emit_preserving` - parse, mutate, emit with every untouched byte kept (#110, teptris#252)
 - `ParseError` carries the engine E5 byte span: `start_offset` / `end_offset` (#111)
+- Engine 0.3.42 rides (crate 0.4.9; the pin and the vendored snapshot move together) - engine path lookup (teptris#259) and the CST rename/remove-table mutators (teptris#260) are in this tag
+- `Document::get(path) -> Result<Option<Value>, Error>`: the value at a TOML path through the engine path grammar (bare, basic-quoted with escapes decoded, literal-quoted keys, 0-based array and array-of-tables indices); `Ok(None)` for an unresolved path, `Err(ERR_ARG)` for a malformed one (#114, teptris#259)
+- Engine path lookup adoption: `Document::set_value` / `table_set` / `table_remove` / `array_append` resolve paths via `teptris_document_lookup`, and `Document::span(path)` resolves via lookup + `teptris_document_node_span` (array-indexed paths get their value span; section paths get their header span) (#114, teptris#259)
+- CST mutators on `Document`: `rename_key(table_path, key, new_key)` and `remove_table(path)` - format-preserving key rename and section removal (#114, teptris#260)
 
 ### Added
 

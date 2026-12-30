@@ -72,8 +72,8 @@ static const teptris_node* cst_descend(const teptris_node* t, const teptris_view
         if (t == NULL || t->kind != TEPTRIS_TABLE) {
             return NULL;
         }
-        if (parts[i].ptr == NULL || parts[i].len == 0) {
-            return NULL; /* empty key: no table member to hash */
+        if (parts[i].ptr == NULL) {
+            return NULL;
         }
         const teptris_entry* e = teptris_dom_table_find(t, parts[i].ptr, parts[i].len);
         if (e == NULL) {
@@ -126,6 +126,43 @@ static size_t cst_prefix_end(const char* src, size_t key_start, size_t key_end) 
     }
     if (last == SIZE_MAX) {
         return 0;
+    }
+    last++;
+    while (last < key_end && edit_is_ws(src[last])) {
+        last++;
+    }
+    return last;
+}
+
+/* offset of the last component of a key text: just past the last
+ * unquoted '.' (ws included), or key_start for a single component */
+static size_t cst_last_comp_start(const char* src, size_t key_start, size_t key_end) {
+    int inq = 0;
+    char qc = 0;
+    size_t last = SIZE_MAX;
+    for (size_t i = key_start; i < key_end; i++) {
+        char c = src[i];
+        if (inq) {
+            if (qc == '"' && c == '\\' && i + 1 < key_end) {
+                i++;
+                continue;
+            }
+            if (c == qc) {
+                inq = 0;
+            }
+            continue;
+        }
+        if (c == '\'' || c == '"') {
+            inq = 1;
+            qc = c;
+            continue;
+        }
+        if (c == '.') {
+            last = i;
+        }
+    }
+    if (last == SIZE_MAX) {
+        return key_start;
     }
     last++;
     while (last < key_end && edit_is_ws(src[last])) {
@@ -191,8 +228,8 @@ static const teptris_node* cst_walk_header(cst_link_ctx* c, const teptris_view* 
         if (t == NULL || t->kind != TEPTRIS_TABLE) {
             return NULL;
         }
-        if (parts[i].ptr == NULL || parts[i].len == 0) {
-            return NULL; /* empty key: no table member to hash */
+        if (parts[i].ptr == NULL) {
+            return NULL;
         }
         const teptris_entry* e = teptris_dom_table_find(t, parts[i].ptr, parts[i].len);
         if (e == NULL) {
@@ -283,7 +320,9 @@ static int cst_link_cb(void* ctxp, const edit_stmt* st) {
         size_t count = 0;
         if (cst_decode_path(c->doc, src + st->key_start, st->key_end - st->key_start, &parts,
                             &count) == TEPTRIS_OK &&
-            count > 0 && parts[count - 1].ptr != NULL && parts[count - 1].len > 0) {
+            count > 0 && parts[count - 1].ptr != NULL) {
+            cs.key_name = parts[count - 1];
+            cs.last_key_start = cst_last_comp_start(src, st->key_start, st->key_end);
             const teptris_node* owner =
                 cst_descend(cst->regions[c->region].table, parts, count - 1);
             const teptris_entry* e =
@@ -363,6 +402,20 @@ teptris_status teptris_cst_build(teptris_document* doc) {
  * statement whose value encloses it (an inline table or array). Every
  * marked node also carries DIRTY, which section tables and the root
  * ignore. */
+/* the table entry that holds value v, or NULL (rename detection: the
+ * statement was linked before the DOM key changed) */
+static const teptris_entry* cst_entry_of_value(const teptris_node* t, const teptris_node* v) {
+    if (t == NULL || t->kind != TEPTRIS_TABLE) {
+        return NULL;
+    }
+    for (size_t i = 0; i < t->as.table.len; i++) {
+        if (t->as.table.entries[i].value == v) {
+            return &t->as.table.entries[i];
+        }
+    }
+    return NULL;
+}
+
 static int cst_mark(teptris_node* n) {
     int marked = (n->flags & (NODE_CST_DIRTY | NODE_CST_REMOVED | NODE_CST_FRESH)) != 0;
     if (n->kind == TEPTRIS_TABLE) {
@@ -618,15 +671,40 @@ teptris_status teptris_cst_emit(const teptris_document* doc, char** buf, size_t*
         if (st->kind == TEPTRIS_SPAN_TABLE || st->kind == TEPTRIS_SPAN_TABLE_ARRAY) {
             close_region(&ec, cur, i);
             cur = st->region;
+            if (st->value != NULL && (st->value->flags & NODE_CST_REMOVED)) {
+                ed_push(&ec, st->line_start, st->line_end, NULL, 0);
+            }
             continue;
         }
-        if (st->kind != TEPTRIS_SPAN_KEYVALUE || st->value == NULL) {
+        if (st->kind != TEPTRIS_SPAN_KEYVALUE) {
+            continue;
+        }
+        if ((st->value != NULL && (st->value->flags & NODE_CST_REMOVED)) ||
+            (st->owner != NULL && (st->owner->flags & NODE_CST_REMOVED))) {
+            ed_push(&ec, st->line_start, st->line_end, NULL, 0);
             continue;
         }
         const teptris_node* v = st->value;
-        if (v->flags & NODE_CST_REMOVED) {
-            ed_push(&ec, st->line_start, st->line_end, NULL, 0);
-        } else if (v->flags & NODE_CST_DIRTY) {
+        if (v == NULL) {
+            continue;
+        }
+        /* a key renamed in the DOM: splice the canonical spelling of
+         * the entry's current key over the source's last key
+         * component, keeping spacing, the value and the comment */
+        const teptris_entry* ke = cst_entry_of_value(st->owner, v);
+        if (ke != NULL &&
+            (ke->key.len != st->key_name.len ||
+             (ke->key.len > 0 && memcmp(ke->key.ptr, st->key_name.ptr, ke->key.len) != 0))) {
+            ebuf kb = {0};
+            emit_key(&kb, ke->key, TEPTRIS_STRING_STYLE_LITERAL);
+            if (kb.st != TEPTRIS_OK) {
+                free(kb.p);
+                ec.oom = 1;
+                break;
+            }
+            ed_push(&ec, st->last_key_start, st->key_end, kb.p, kb.len);
+        }
+        if (v->flags & NODE_CST_DIRTY) {
             ebuf vb = {0};
             teptris_emit_value_into(&vb, v, TEPTRIS_STRING_STYLE_LITERAL);
             if (vb.st != TEPTRIS_OK) {

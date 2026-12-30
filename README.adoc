@@ -59,8 +59,8 @@ cargo add teptris --features vendored
 The snapshot is the engine repository's own tree (`src/`, the top-level
 `CMakeLists.txt`, `LICENSE.md`), exported with `git archive` at the
 release recorded in `vendor/teptris/ENGINE_REF`; the build script
-reports it as `teptris::ENGINE_REV` (e.g. `refs/tags/v0.3.41
-(d7cc60a…)`) and cross-checks the tag against the snapshot's
+reports it as `teptris::ENGINE_REV` (e.g. `refs/tags/v0.3.42
+(fbefd9c…)`) and cross-checks the tag against the snapshot's
 `project(VERSION)`. The engine's own files stay the single source of
 truth: build.rs parses the TU list out of the snapshot's
 `src/CMakeLists.txt`, so a refresh needs no build.rs edits. The
@@ -104,6 +104,15 @@ takes precedence — `TEPTRIS_LIB_PATH` is ignored.
 * `Document` — parse / `to_toml_string` / `to_toml_string_with` /
   `to_json_string` (toml-test conformance dialect) /
   `to_json_natural_string` / `to_value`.
+* `Document::get(path) -> Result<Option<Value>, Error>` (engine
+  0.3.42+, teptris#259) — the value at a TOML key path through the
+  engine's own path grammar: bare, basic-quoted (escapes decoded,
+  including the TOML 1.1 `\e` / `\xNN` forms) and literal-quoted
+  components, plus 0-based decimal indices into arrays and arrays of
+  tables (`items.0.sku`, `arr.2`); whitespace around components and
+  dots is ignored, and the empty path is the root table. `Ok(None)`
+  when the path does not resolve (`TEPTRIS_ERR_STATE`); `Err` on a
+  malformed path (`TEPTRIS_ERR_ARG`).
 * `edit_scalar(&str, &str, &str) -> Result<String, Error>` (0.3.16) —
   the format-preserving edit: rewrites exactly the value bytes of one
   `key = value` line; comments, blank lines, formatting and CRLF
@@ -119,10 +128,14 @@ takes precedence — `TEPTRIS_LIB_PATH` is ignored.
   header, comment), with the statement's `start..end`, 1-based
   `line`/`column`, the key text as written (`key`, `key_start`,
   `key_end`) and the value range (`value_start`, `value_end`, key/value
-  lines only). `span(path)` returns the `(start, end)` value bytes of
-  the key/value statement at a dotted path (`edit_scalar`'s textual
-  path rules — an optional `[section]` prefix, bare and quoted
-  components). `None` for a document with no source (builder-built).
+  lines only). `span(path)` resolves `path` through the engine path
+  grammar (engine 0.3.42+) and returns the `(start, end)` bytes of the
+  statement that directly defines it — a key/value statement's value
+  bytes (array-indexed paths like `items.0.sku` included) or a
+  `[table]` / `[[array-of-tables]]` section's header bytes. `None`
+  when the path does not resolve, the node has no statement of its own
+  (the root, implicit or dotted tables, elements inside arrays or
+  inline tables), or the document has no source (builder-built).
 * `Document::set_value`, `Document::table_set`,
   `Document::table_remove`, `Document::array_append`,
   `Document::emit_preserving` (engine 0.3.41+, teptris#252) — the CST
@@ -131,13 +144,30 @@ takes precedence — `TEPTRIS_LIB_PATH` is ignored.
   `ERR_ARG` and leaves the document unchanged) and `emit_preserving()`
   writes the ORIGINAL source bytes back for every untouched statement —
   comments, blank lines, indentation, spacing, trailing comments and
-  CRLF endings survive. Paths are dotted keys (bare, basic/literal
-  quoted, and a decimal component indexes an array); the empty path is
-  the root table for `table_set`. Sections are structure: replacing,
-  removing or appending one is `ERR_ARG`; an absent key on remove is
-  `ERR_STATE`; `emit_preserving` is `ERR_STATE` for a builder document
-  or an inserted key with no statement anchor (the implicit parent of
+  CRLF endings survive. Paths use the engine's TOML path grammar (see
+  `Document::get`; engines 0.3.42+ resolve them via
+  `teptris_document_lookup`); the empty path is the root table for
+  `table_set`. Sections are structure: replacing, removing or appending
+  one is `ERR_ARG`; an absent key on remove is `ERR_STATE`;
+  `emit_preserving` is `ERR_STATE` for a builder document or an
+  inserted key with no statement anchor (the implicit parent of
   `[a.b]`).
+* `Document::rename_key(table_path, key, new_key)` and
+  `Document::remove_table(path)` (engine 0.3.42+, teptris#260) — the
+  CST key rename and section removal. `rename_key` keeps the value and
+  the line's other bytes: the key text becomes the canonical TOML
+  spelling of `new_key`, a dotted key line replaces only its last
+  component, same-decoded-name renames are no-ops that keep the
+  original spelling, and an inline-table member re-emits its value
+  wholesale. `remove_table` drops a `[table]` or `[[array-of-tables]]`
+  element (or the `[[..]]` array node, removing every element) and its
+  whole subtree, whole-line (trailing comments included), keeping
+  standalone comments and blank lines between statements and pruning
+  empty implicit ancestors. Both leave the document untouched on
+  error: `ERR_ARG` on a section-valued key, a colliding or invalid
+  `new_key`, the root, an inline/implicit/dotted table (no header to
+  remove), or a non-table target; `ERR_STATE` on an absent key or an
+  unresolved path.
 * `diagnostics(&[u8])` / `diagnostics_with(&[u8], &LoadOptions)`
   (engine 0.3.40+, teptris#249) — the multi-error parse: every
   confirmed `Diagnostic` in source order (`status`, 1-based
