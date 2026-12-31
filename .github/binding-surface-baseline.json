@@ -1,0 +1,13 @@
+{
+  "bindings": {
+    "teptris-rs": {
+      "missing": [
+        "teptris_parse_batch",
+        "teptris_plan_abi_version",
+        "teptris_schema_compile_ex"
+      ],
+      "stale": [],
+      "arity": {}
+    }
+  }
+}
