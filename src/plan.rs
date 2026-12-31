@@ -452,8 +452,8 @@ impl PlanResult<'_> {
         unsafe {
             let n = ffi::teptris_plan_row_count(self.plan, 0);
             for i in 0..n {
-                let cName = ffi::teptris_plan_row_name_at(self.plan, 0, i);
-                let cname = std::ffi::CStr::from_ptr(cName);
+                let c_name = ffi::teptris_plan_row_name_at(self.plan, 0, i);
+                let cname = std::ffi::CStr::from_ptr(c_name);
                 if cname.to_bytes() == name.as_bytes() {
                     return Some((i, ffi::teptris_plan_row_sub_at(self.plan, 0, i)));
                 }
@@ -490,7 +490,7 @@ impl PlanResult<'_> {
             return None;
         }
         let bytes = unsafe { std::slice::from_raw_parts(view.ptr as *const u8, view.len) };
-        Some(std::str::from_utf8(bytes).ok()?)
+        std::str::from_utf8(bytes).ok()
     }
 
     /// A planned scalar integer.
@@ -562,7 +562,7 @@ impl PlanResult<'_> {
         }
         Some(PlanTable {
             owner: self,
-            res: sub_res as *const ffi::teptris_plan_result,
+            res: sub_res,
             sub,
             dropped: false,
         })
@@ -596,7 +596,7 @@ impl PlanResult<'_> {
             }
             Some(PlanTable {
                 owner: self,
-                res: entry as *const ffi::teptris_plan_result,
+                res: entry,
                 sub,
                 dropped: false,
             })
@@ -649,8 +649,8 @@ impl PlanTable<'_, '_> {
         unsafe {
             let n = ffi::teptris_plan_row_count(self.owner.plan, self.sub);
             for i in 0..n {
-                let cName = ffi::teptris_plan_row_name_at(self.owner.plan, self.sub, i);
-                let cname = std::ffi::CStr::from_ptr(cName);
+                let c_name = ffi::teptris_plan_row_name_at(self.owner.plan, self.sub, i);
+                let cname = std::ffi::CStr::from_ptr(c_name);
                 if cname.to_bytes() == name.as_bytes() {
                     return Some(i);
                 }
@@ -675,7 +675,7 @@ impl PlanTable<'_, '_> {
         let sub = self.nested_sub(row)?;
         Some(PlanTable {
             owner: self.owner,
-            res: sub_res as *const ffi::teptris_plan_result,
+            res: sub_res,
             sub,
             dropped: false,
         })
@@ -708,7 +708,7 @@ impl PlanTable<'_, '_> {
             let sub = self.nested_sub(row)?;
             Some(PlanTable {
                 owner: self.owner,
-                res: entry as *const ffi::teptris_plan_result,
+                res: entry,
                 sub,
                 dropped: false,
             })

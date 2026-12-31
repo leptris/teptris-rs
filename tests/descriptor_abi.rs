@@ -7,25 +7,23 @@ use teptris_descriptor::{
     teptris_plan_build, teptris_plan_free, teptris_plan_row_count, teptris_plan_row_name_at,
     PlanRow, PlanSpec, PLAN_ABI_VERSION,
 };
-use teptris_descriptor::{
-    teptris_plan_result_free, teptris_plan_walk, PLAN_RESULT_MISSING, PLAN_RESULT_SCALAR,
-};
+use teptris_descriptor::{PLAN_RESULT_MISSING, PLAN_RESULT_SCALAR};
 
 #[test]
 fn descriptor_plan_builds_and_walks() {
     let rows = [
         PlanRow {
-            name: b"a\0".as_ptr() as *const _,
+            name: c"a".as_ptr(),
             kind: teptris_descriptor::PLAN_KIND_SCALAR,
             sub: 0,
         },
         PlanRow {
-            name: b"t\0".as_ptr() as *const _,
+            name: c"t".as_ptr(),
             kind: teptris_descriptor::PLAN_KIND_NESTED,
             sub: 1,
         },
         PlanRow {
-            name: b"host\0".as_ptr() as *const _,
+            name: c"host".as_ptr(),
             kind: teptris_descriptor::PLAN_KIND_SCALAR,
             sub: 0,
         },
@@ -59,7 +57,7 @@ fn plan_rejects_bad_abi() {
     // A wrong ABI version must fail the build, proving the version
     // field crosses the boundary (the drift tripwire).
     let rows = [PlanRow {
-        name: b"a\0".as_ptr() as *const _,
+        name: c"a".as_ptr(),
         kind: teptris_descriptor::PLAN_KIND_SCALAR,
         sub: 0,
     }];

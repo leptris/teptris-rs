@@ -7,10 +7,10 @@
 //!     Datetime Display carries only its own text precision (the
 //!     engine's nanosecond fidelity is gated by the tomllib
 //!     differential instead)
+//!
 //! Zero divergences = pass.
 
 use std::path::Path;
-use std::str::FromStr;
 
 #[derive(Debug, PartialEq)]
 enum Val {
@@ -68,7 +68,6 @@ fn norm(v: &teptris::Value) -> Val {
                         let a = o.abs();
                         format!("{sign}{:02}:{:02}", a / 3600, (a % 3600) / 60)
                     }
-                    _ => "Z".to_string(),
                 };
                 format!(
                     "D{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}{}",
@@ -175,7 +174,7 @@ fn diff(a: &Val, b: &Val, path: &str, out: &mut Vec<String>) {
                     return;
                 }
             }
-            for (k, vb) in y {
+            for (k, _) in y {
                 if !x.iter().any(|(ka, _)| ka == k) {
                     out.push(format!("{path}.{k}: missing on teptris side"));
                 }
