@@ -877,7 +877,10 @@ unsafe fn node_to_value(node: *const ffi::teptris_node) -> Result<Value, Error> 
             let mut v: ffi::teptris_view = std::mem::zeroed();
             check(ffi::teptris_node_string(node, &mut v))?;
             let bytes = std::slice::from_raw_parts(v.ptr as *const u8, v.len);
-            Ok(Value::String(String::from_utf8_lossy(bytes).into_owned()))
+            // The engine validates the input as UTF-8 (TEPTRIS_ERR_ENCODING)
+            // and decodes escapes to UTF-8, so a document string is valid
+            // UTF-8 by construction — no lossy re-validation pass.
+            Ok(Value::String(String::from_utf8_unchecked(bytes.to_vec())))
         }
         ffi::TEPTRIS_INTEGER => {
             let mut out: i64 = 0;
@@ -937,8 +940,10 @@ unsafe fn node_to_value(node: *const ffi::teptris_node) -> Result<Value, Error> 
                 let mut key: ffi::teptris_view = std::mem::zeroed();
                 let child = ffi::teptris_node_table_at(node, i, &mut key);
                 let bytes = std::slice::from_raw_parts(key.ptr as *const u8, key.len);
+                // Key views are raw input (or decoded escape output) that the
+                // engine has already validated as UTF-8; see the string branch.
                 entries.push((
-                    String::from_utf8_lossy(bytes).into_owned(),
+                    String::from_utf8_unchecked(bytes.to_vec()),
                     node_to_value(child)?,
                 ));
             }
@@ -965,12 +970,42 @@ unsafe fn emit_buf_to_string(buf: *mut c_char, len: usize) -> Result<String, Err
 
 /// Parse a TOML document into an owned [`Value`].
 pub fn loads(input: &[u8]) -> Result<Value, ParseError> {
-    Document::parse(input).map(|d| d.as_value())
+    loads_with(input, &LoadOptions::default())
 }
 
 /// Parse a TOML document into an owned [`Value`] with explicit load
 /// options — e.g. `LoadOptions::strict_toml_1_0(true)`.
 pub fn loads_with(input: &[u8], opts: &LoadOptions) -> Result<Value, ParseError> {
+    // The engine NUL-terminates string views in place, so a parse needs a
+    // writable copy of the input. Small and medium documents reuse a
+    // thread-local buffer instead of allocating a fresh Vec per call; the
+    // document is freed before the buffer is handed back to the pool.
+    const SCRATCH_MAX: usize = 64 * 1024;
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<Vec<u8>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if input.len() <= SCRATCH_MAX {
+        return SCRATCH.with(|cell| match cell.try_borrow_mut() {
+            Ok(mut buf) => {
+                buf.clear();
+                buf.extend_from_slice(input);
+                buf.push(0);
+                // `buf` stays borrowed for the whole closure: the document
+                // points into it and is dropped before the borrow ends, so
+                // the pool never sees a live document.
+                let ptr = unsafe { Document::from_buffer(&mut buf[..], Some(opts)) }?;
+                let d = Document {
+                    ptr,
+                    _input: Vec::new(),
+                };
+                Ok(d.as_value())
+            }
+            // re-entered on this thread (not reachable today): parse from a
+            // private copy so the call stays correct
+            Err(_) => Document::parse_with(input, opts).map(|d| d.as_value()),
+        });
+    }
     Document::parse_with(input, opts).map(|d| d.as_value())
 }
 
@@ -1088,11 +1123,6 @@ struct OpBuf {
 }
 
 impl OpBuf {
-    fn new(cap: usize) -> OpBuf {
-        OpBuf {
-            p: Vec::with_capacity(cap),
-        }
-    }
     #[inline]
     fn byte(&mut self, c: u8) {
         self.p.push(c);
@@ -1340,41 +1370,88 @@ fn enc_table_members(b: &mut OpBuf, t: &Table) -> bool {
     true
 }
 
+/// Op-stream buffer capacity kept per thread between [`dump`] calls:
+/// small and medium values reuse the buffer, larger ones allocate fresh.
+const OPS_KEEP: usize = 256 * 1024;
+
+/// Hand the op buffer back to the thread-local pool, dropping oversized
+/// buffers instead of retaining them.
+fn keep_ops(ops: &mut Vec<u8>, buf: Vec<u8>) {
+    *ops = if buf.capacity() <= OPS_KEEP {
+        buf
+    } else {
+        Vec::new()
+    };
+}
+
 fn dump_fused(v: &Value, opts: &EmitOptions) -> Option<Result<String, Error>> {
     let root = match v {
         Value::Table(t) => t,
         _ => return None,
     };
-    let mut b = OpBuf::new(8192);
+    thread_local! {
+        static OPS: std::cell::RefCell<Vec<u8>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    OPS.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut ops) => dump_fused_in(root, opts, &mut ops),
+        // re-entered from inside a dump (not reachable today): a private
+        // buffer keeps the call correct
+        Err(_) => {
+            let mut ops = Vec::new();
+            dump_fused_in(root, opts, &mut ops)
+        }
+    })
+}
+
+fn dump_fused_in(
+    root: &Table,
+    opts: &EmitOptions,
+    ops: &mut Vec<u8>,
+) -> Option<Result<String, Error>> {
+    ops.clear();
+    if ops.capacity() == 0 {
+        ops.reserve(8192);
+    }
+    let mut b = OpBuf {
+        p: std::mem::take(ops),
+    };
     let mut hm = false;
-    if !enc_table_scalars(&mut b, root, &mut hm) || (hm && !enc_table_members(&mut b, root)) {
+    let encoded =
+        enc_table_scalars(&mut b, root, &mut hm) && (!hm || enc_table_members(&mut b, root));
+    if !encoded {
+        keep_ops(ops, b.p);
         return None;
     }
     b.byte(W_END);
     let c_opts = opts.to_c();
-    unsafe {
+    let result = unsafe {
         let w = ffi::teptris_writer_new_ex(&c_opts);
         if w.is_null() {
-            return Some(Err(Error(ffi::TEPTRIS_ERR_ALLOC)));
+            Err(Error(ffi::TEPTRIS_ERR_ALLOC))
+        } else {
+            let mut st = ffi::teptris_writer_feed(w, b.p.as_ptr(), b.p.len());
+            let mut buf: *mut c_char = std::ptr::null_mut();
+            let mut len: usize = 0;
+            if st == ffi::TEPTRIS_OK {
+                st = ffi::teptris_writer_finish(w, &mut buf, &mut len);
+            }
+            ffi::teptris_writer_free(w);
+            if st != ffi::TEPTRIS_OK {
+                Err(Error(st))
+            } else {
+                let out = std::slice::from_raw_parts(buf as *const u8, len).to_vec();
+                libc_free(buf as *mut std::os::raw::c_void);
+                /* the writer emits ASCII syntax around key/value bytes that
+                 * came from Rust &str (already valid UTF-8) and \uXXXX escapes,
+                 * so the buffer is valid UTF-8 by construction - no re-validation
+                 * pass over the whole output */
+                Ok(String::from_utf8_unchecked(out))
+            }
         }
-        let mut st = ffi::teptris_writer_feed(w, b.p.as_ptr(), b.p.len());
-        let mut buf: *mut c_char = std::ptr::null_mut();
-        let mut len: usize = 0;
-        if st == ffi::TEPTRIS_OK {
-            st = ffi::teptris_writer_finish(w, &mut buf, &mut len);
-        }
-        ffi::teptris_writer_free(w);
-        if st != ffi::TEPTRIS_OK {
-            return Some(Err(Error(st)));
-        }
-        let out = std::slice::from_raw_parts(buf as *const u8, len).to_vec();
-        libc_free(buf as *mut std::os::raw::c_void);
-        /* the writer emits ASCII syntax around key/value bytes that
-         * came from Rust &str (already valid UTF-8) and \uXXXX escapes,
-         * so the buffer is valid UTF-8 by construction - no re-validation
-         * pass over the whole output */
-        Some(Ok(String::from_utf8_unchecked(out)))
-    }
+    };
+    keep_ops(ops, b.p);
+    Some(result)
 }
 
 /// Emit a [`Value`] as canonical TOML. The fused writer path (the

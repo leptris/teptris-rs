@@ -165,6 +165,101 @@ fn fused_dump_long_key_falls_back_to_the_builder() {
 }
 
 #[test]
+fn loads_owns_its_strings_after_the_scratch_buffer_is_reused() {
+    // loads() parses into a reused thread-local copy of the input: the
+    // returned Value must own its strings, so a later parse must not
+    // disturb an earlier value — including escape-decoded and multibyte
+    // keys and values.
+    let first = loads(
+        "k = \"line\\nbreak \\u2615\"\n\"caf\u{e9}\" = \"\u{2615} \\U0001F600\"\n".as_bytes(),
+    )
+    .unwrap();
+    let _second = loads(b"a = 1\nb = 2\nc = 3\n").unwrap();
+    assert_eq!(
+        first.get("k").and_then(Value::as_str),
+        Some("line\nbreak \u{2615}")
+    );
+    assert_eq!(
+        first.get("caf\u{e9}").and_then(Value::as_str),
+        Some("\u{2615} \u{1F600}")
+    );
+}
+
+#[test]
+fn loads_and_dump_across_sizes_reuse_their_buffers() {
+    // Alternate small, medium and oversized documents on one thread:
+    // the reused scratch and op-stream buffers must not carry state
+    // across calls, and an oversized op stream is dropped rather than
+    // retained.
+    let small = b"a = 1\n[t]\nb = \"two\"\n";
+    let medium = {
+        let mut s = String::new();
+        for i in 0..2000 {
+            s.push_str(&format!("k{i} = \"value {i}\"\n"));
+        }
+        s
+    };
+    let large = {
+        // op stream well over the 256 KiB retention cap
+        let mut s = String::new();
+        for i in 0..45000 {
+            s.push_str(&format!("k{i} = {i}\n"));
+        }
+        s
+    };
+    for src in [small, medium.as_bytes(), large.as_bytes(), small] {
+        let v = loads(src).unwrap();
+        let emitted = dump(&v).unwrap();
+        assert_eq!(
+            emitted,
+            teptris::Document::parse(src)
+                .unwrap()
+                .to_toml_string()
+                .unwrap()
+        );
+        assert_eq!(loads(emitted.as_bytes()).unwrap(), v);
+    }
+}
+
+#[test]
+fn dump_falls_back_for_long_keys_between_reused_buffer_dumps() {
+    // A key over the writer op grammar's 255-byte cap takes the builder
+    // path; the reused thread-local op buffer must come back clean for
+    // the next fused dump.
+    let key = "k".repeat(300);
+    let long = format!("{key} = 1\n");
+    let plain = b"a = 1\nb = [1, 2]\n";
+    for _ in 0..3 {
+        let v = loads(plain).unwrap();
+        let out = dump(&v).unwrap();
+        assert_eq!(loads(out.as_bytes()).unwrap(), v);
+        let v2 = loads(long.as_bytes()).unwrap();
+        let out2 = dump(&v2).unwrap();
+        assert!(out2.contains(&key));
+        assert_eq!(loads(out2.as_bytes()).unwrap(), v2);
+    }
+}
+
+#[test]
+fn loads_and_dump_are_usable_from_multiple_threads() {
+    let handles: Vec<_> = (0..4)
+        .map(|t| {
+            std::thread::spawn(move || {
+                for i in 0..200 {
+                    let src = format!("t{t} = {i}\n[s]\nname = \"thread {t}-{i}\"\n");
+                    let v = loads(src.as_bytes()).unwrap();
+                    let out = dump(&v).unwrap();
+                    assert_eq!(loads(out.as_bytes()).unwrap(), v);
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+}
+
+#[test]
 fn emit_json_is_conformance_shape() {
     let doc_toml = b"a = 1\n";
     let json = teptris::Document::parse(doc_toml)
