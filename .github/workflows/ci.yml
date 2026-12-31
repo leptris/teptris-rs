@@ -1,4 +1,4 @@
-name: CI
+name: ci
 
 on:
   push:
@@ -14,80 +14,8 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: cargo test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v7
-      - name: Checkout engine repository
-        uses: actions/checkout@v7
-        with:
-          repository: leptris/teptris
-          ref: v0.3.42
-          path: engine
-      - uses: dtolnay/rust-toolchain@1.98.0 # pinned: the fmt gate passed a PR and failed main when stable floated mid-wave
-        with:
-          components: rustfmt
-      - name: Build libteptris shared library
-        shell: bash
-        run: |
-          cmake -B engine/build-shared -S engine \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DTEPTRIS_BUILD_SHARED=ON -DTEPTRIS_BUILD_STATIC=OFF \
-            -DBUILD_TESTING=OFF -DTEPTRIS_BUILD_CLI=OFF
-          cmake --build engine/build-shared --config Release
-          LIB=$(find engine/build-shared -type f -o -type l 2>/dev/null | grep -iE '(lib)?teptris\.(dylib|so|dll)$' | head -1)
-          if [ -z "$LIB" ]; then
-            echo "ERROR: libteptris shared library not found"
-            exit 1
-          fi
-          # pwd -W on windows: git-bash's pwd emits an MSYS path
-          # (/d/a/...) that the native build script cannot resolve;
-          # -W is the windows-native form, unix falls back to pwd
-          LIBDIR=$(cd "$(dirname "$LIB")" && pwd -W 2>/dev/null || pwd)
-          echo "TEPTRIS_LIB_PATH=$LIBDIR" >> "$GITHUB_ENV"
-          # PE has no rpath (#82): the windows loader searches PATH,
-          # so the built DLL must be reachable when the tests run
-          echo "$LIBDIR" >> "$GITHUB_PATH"
-          echo "Built: $LIB"
-      - name: cargo build
-        run: cargo build --workspace --verbose
-      - name: cargo test
-        run: cargo test --workspace --verbose
-      # rust tier: teptris-rs vs the toml crate over the engine
-      # corpus — report only, no gate (runner noise; the family
-      # referee limit applies).
-      - name: rust tier bench (report only)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          python3 engine/scripts/gen_bench_corpus.py corpus
-          cargo bench --bench tier -- corpus 20
-          cargo bench --bench plan_tier
-      - name: cargo fmt
-        if: matrix.os == 'ubuntu-latest'
-        run: cargo fmt --all --check
-
-  # teptris-rs#99: the vendored leg compiles the CHECKED-IN engine
-  # snapshot (vendor/teptris/) via cc — no engine checkout, no
-  # TEPTRIS_LIB_PATH: exactly what a `cargo add teptris --features
-  # vendored` consumer gets out of the box. Windows rides here too:
-  # the MSVC C99 shape is the surface risk the snapshot must prove on
-  # every refresh.
-  vendored:
-    name: cargo test --features vendored (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.98.0
-      - name: cargo build --features vendored
-        run: cargo build --workspace --features vendored --verbose
-      - name: cargo test --features vendored
-        run: cargo test --workspace --features vendored --verbose
+  ci:
+    uses: leptris/.github/.github/workflows/rust-crate-ci.yml@main
+    with:
+      ref: ${{ github.event.pull_request.head.sha || github.sha }}
+    secrets: inherit
