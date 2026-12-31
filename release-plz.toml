@@ -4,9 +4,16 @@
 # framework: conventional commits drive the bump (feat: minor, fix:
 # patch, !: breaking), release-plz opens the release PR, and the
 # publish on main runs through crates.io Trusted Publishing.
+# release-plz itself does NOT publish (publish = false below): the shared
+# leptris/.github rust-crate-release workflow runs the sparse-index-guarded
+# `cargo publish --no-verify` and then release-plz `release` for the tag and
+# GitHub release (docs/runtime-native-release.md §2, §3.2).
 # See: https://release-plz.dev/docs/config
 
 [workspace]
+# The shared release workflow owns the guarded publish; release-plz only
+# opens the release PR and creates the tag + GitHub release.
+publish = false
 # Only feat/fix commits trigger a release PR — ci/chore/docs/bench
 # pushes would otherwise open empty patch proposals (#16 proposed
 # 0.1.3 for a checkout bump).

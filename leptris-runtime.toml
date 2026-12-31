@@ -1,0 +1,26 @@
+# leptris-runtime.toml — the runtime SSOT (docs/runtime-native-release.md)
+#
+# Every version, pin and matrix of the shared leptris/.github workflows
+# is derived from this file by runtime_plan.py (--kind rust). The engine
+# tag, the crate version and the vendored snapshot pin
+# (vendor/teptris/ENGINE_REF) move as ONE unit — the plan job fails on
+# drift between them.
+
+engine_repo = "teptris/teptris"
+engine_version = "0.3.42"
+package_version = "0.4.9"
+runtime = "rust"
+
+[rust]
+# Toolchain the shared CI/release lanes install with rustup. Replaces
+# the per-workflow dtolnay/rust-toolchain@1.98.0 pin.
+toolchain = "1.98.0"
+# Oldest Rust the MSRV lane tests. Cargo.toml declares no rust-version;
+# this is the toolchain the repo already pins in CI (1.98.0). Raise a
+# lower target here and in Cargo.toml [package].rust-version together.
+msrv = "1.98"
+vendored_default = true
+os = ["ubuntu-latest", "macos-latest", "windows-latest"]
+# The env var the shared CI exports for the engine built by
+# scripts/build_engine.sh; this is the one build.rs reads.
+lib_path_env = "TEPTRIS_LIB_PATH"
