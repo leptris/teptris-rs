@@ -119,8 +119,14 @@ pub struct teptris_emit_options {
     pub _reserved: [u32; 3],
 }
 
-pub struct teptris_plan;
-pub struct teptris_plan_result;
+#[repr(C)]
+pub struct teptris_plan {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct teptris_plan_result {
+    _private: [u8; 0],
+}
 
 pub const TEPTRIS_PLAN_ABI_VERSION: u32 = 1;
 pub const TEPTRIS_PLAN_SCALAR: u8 = 1;
@@ -391,6 +397,7 @@ extern "C" {
 
 /* --- schema validation (teptris/schema.h, engine 0.3.20) --- */
 
+#[repr(C)]
 pub struct teptris_schema {
     _unused: [u8; 0],
 }

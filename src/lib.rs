@@ -100,7 +100,7 @@ pub struct EmitOptions {
 }
 
 impl EmitOptions {
-    fn to_c(&self) -> ffi::teptris_emit_options {
+    fn to_c(self) -> ffi::teptris_emit_options {
         let style = match self.string_style {
             StringStyle::Literal => ffi::TEPTRIS_STRING_STYLE_LITERAL,
             StringStyle::Basic => ffi::TEPTRIS_STRING_STYLE_BASIC,
@@ -130,7 +130,7 @@ impl LoadOptions {
         LoadOptions { strict }
     }
 
-    fn to_c(&self) -> ffi::teptris_options {
+    fn to_c(self) -> ffi::teptris_options {
         ffi::teptris_options {
             max_depth: 0,
             flags: if self.strict {
@@ -1373,7 +1373,7 @@ fn dump_fused(v: &Value, opts: &EmitOptions) -> Option<Result<String, Error>> {
          * came from Rust &str (already valid UTF-8) and \uXXXX escapes,
          * so the buffer is valid UTF-8 by construction - no re-validation
          * pass over the whole output */
-        Some(Ok(unsafe { String::from_utf8_unchecked(out) }))
+        Some(Ok(String::from_utf8_unchecked(out)))
     }
 }
 

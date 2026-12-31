@@ -1,6 +1,6 @@
 //! Round-trip and contract tests over the real shared library.
 
-use teptris::{dump, dump_json, loads, Datetime, DatetimeKind, Value};
+use teptris::{dump, loads, DatetimeKind, Value};
 
 #[test]
 fn loads_scalars() {

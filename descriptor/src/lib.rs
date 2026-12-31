@@ -68,7 +68,7 @@ pub const PLAN_RESULT_RAW: PlanResultKind = 4;
 mod link {
     use core::ffi::{c_char, c_int, c_void};
 
-    use super::{PlanRow, PlanSpec};
+    use super::PlanSpec;
 
     /// Opaque handles (defined by the engine, not this crate).
     #[repr(C)]
