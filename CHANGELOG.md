@@ -14,6 +14,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
+- Package_version 0.4.10 in the runtime SSOT (release PR sync)
+
+- Release v0.4.10
+
+- Reuse thread-local parse and op-stream buffers
+
+- Clear clippy -D warnings for the shared CI lint lane
+
+- Move onto the org-shared runtime release and CI callers (leptris/.github#2)
+
+- Add report-only binding-surface-parity caller (leptris/.github#10)
+
+
+### Fixed
+
+- Engine_repo is leptris/teptris, not teptris/teptris
+
+
+### Other
+
 - Reuse thread-local parse and op-stream buffers
 
 - Clear clippy -D warnings for the shared CI lint lane
