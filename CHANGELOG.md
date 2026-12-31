@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Engine_repo is leptris/teptris, not teptris/teptris
+
+
+### Other
+
+- Reuse thread-local parse and op-stream buffers
+
+- Clear clippy -D warnings for the shared CI lint lane
+
+- Move onto the org-shared runtime release and CI callers (leptris/.github#2)
+
+- Add report-only binding-surface-parity caller (leptris/.github#10)
+
+
 ### Added
 
 - Engine 0.3.41 rides (crate 0.4.8; the pin and the vendored snapshot move together) - the engine's CST path (teptris#252) is in this tag
