@@ -38,6 +38,8 @@ fn norm(v: &teptris::Value) -> Val {
         V::Integer(i) => Val::Int(*i),
         V::Float(f) if f.is_nan() => Val::Float(f64::NAN.to_bits()),
         V::Float(f) => Val::Float(f.to_bits()),
+        // RawNumber is emission-only: the parser never produces it.
+        V::RawNumber(s) => Val::Str(s.clone()),
         V::Boolean(b) => Val::Bool(*b),
         V::Datetime(d) => Val::Dt(match d.kind {
             teptris::DatetimeKind::Time => format!(

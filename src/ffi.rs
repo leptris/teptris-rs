@@ -112,11 +112,16 @@ pub type TeptrisStringStyle = c_int;
 pub const TEPTRIS_STRING_STYLE_LITERAL: c_int = 0;
 pub const TEPTRIS_STRING_STYLE_BASIC: c_int = 1;
 
+pub type TeptrisFloatStyle = c_int;
+pub const TEPTRIS_FLOAT_STYLE_TERSE: c_int = 0;
+pub const TEPTRIS_FLOAT_STYLE_RUBY: c_int = 1;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct teptris_emit_options {
     pub string_style: TeptrisStringStyle,
-    pub _reserved: [u32; 3],
+    pub float_style: TeptrisFloatStyle,
+    pub _reserved: [u32; 2],
 }
 
 #[repr(C)]
@@ -388,6 +393,11 @@ extern "C" {
     pub fn teptris_writer_free(w: *mut teptris_writer);
     pub fn teptris_writer_feed(w: *mut teptris_writer, ops: *const u8, len: usize)
         -> TeptrisStatus;
+    pub fn teptris_writer_drain(
+        w: *mut teptris_writer,
+        buf: *mut *mut c_char,
+        len: *mut usize,
+    ) -> TeptrisStatus;
     pub fn teptris_writer_finish(
         w: *mut teptris_writer,
         buf: *mut *mut c_char,
