@@ -95,7 +95,28 @@ takes precedence — `TEPTRIS_LIB_PATH` is ignored.
   StringStyle::Basic }` emits every string value and quoted key as a
   basic double-quoted string with Ruby `toml-rb`'s escaping (the
   default `StringStyle::Literal` is `dump`'s canonical literal-first
-  text). Same fused writer path.
+  text). `EmitOptions { float_style: FloatStyle::Ruby }` spells floats
+  exactly as Ruby `Float#inspect` (the toml-rb Float rule:
+  `100000000000000.0`, `0.0001`, `1.0e+15`, `1.5e-05`, `nan`, `inf`);
+  `EmitOptions::toml_rb()` is both together — the toml-rb output
+  preset. Same fused writer path. `Document::to_toml_string_with`
+  takes the same options.
+* `Value::RawNumber(String)` (engine 0.3.45, teptris#289) — exact
+  numeric passthrough: the lexeme is validated against the TOML 1.0
+  number grammar by the engine and emitted verbatim (big integers,
+  `BigDecimal` spellings such as `0.15e1`); parsing never produces it,
+  an invalid lexeme is `TEPTRIS_ERR_ARG`.
+* `Writer<W: io::Write>` — the streaming TOML writer: the granular
+  methods mirror the engine writer's op grammar (`key` + `string` /
+  `integer` / `float` / `boolean` / `datetime` / `raw_number` /
+  `value`, `begin_table` / `end_table`, `begin_array_of_tables` with
+  `begin_table_element` / `end_table_element`, inline `begin_array` /
+  `begin_inline_table`), and `write_table` / `write_value` stream a
+  whole `Value` tree with the serializer's own traversal. Output is
+  byte-identical to `dump_with` for the same `EmitOptions`; the op
+  buffer flushes to the sink as it fills (`flush`, `finish`), so a
+  large document is never held whole. Failures are `WriterError`
+  (`Engine(Error)` / `Io`).
 * `dump_json(&Value)` — the toml-test conformance JSON (tagged values).
 * `dump_json_natural(&Value)` (0.1.2) — the host JSON view: real
   numbers, booleans, RFC 3339 datetime strings, non-finite floats as

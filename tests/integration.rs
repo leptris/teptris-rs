@@ -324,11 +324,12 @@ fn document_json_natural_string() {
 
 #[test]
 fn dump_with_basic_string_style_matches_ruby_toml_rb() {
-    use teptris::{dump_with, EmitOptions, StringStyle};
+    use teptris::{dump_with, EmitOptions, FloatStyle, StringStyle};
     let src = b"material = 'clay'\nquoted = 'say \"hi\"'\napostrophe = \"it's\"\nlines = \"a\\nb\\tc\"\nesc = 'back\\slash'\n[t]\nk = 'v'\n";
     let v = loads(src).unwrap();
     let opts = EmitOptions {
         string_style: StringStyle::Basic,
+        float_style: FloatStyle::Terse,
     };
     let toml = dump_with(&v, &opts).unwrap();
     assert_eq!(
@@ -354,9 +355,10 @@ fn dump_with_basic_string_style_matches_ruby_toml_rb() {
 
 #[test]
 fn dump_with_basic_style_quotes_non_bare_keys_and_builder_fallback() {
-    use teptris::{dump_with, EmitOptions, StringStyle};
+    use teptris::{dump_with, EmitOptions, FloatStyle, StringStyle};
     let opts = EmitOptions {
         string_style: StringStyle::Basic,
+        float_style: FloatStyle::Terse,
     };
     let v = loads(b"'a.b' = 'x'\n").unwrap();
     assert_eq!(dump_with(&v, &opts).unwrap(), "\"a.b\" = \"x\"\n");

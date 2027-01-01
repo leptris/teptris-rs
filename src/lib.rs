@@ -46,6 +46,14 @@ pub enum Value {
     String(String),
     Integer(i64),
     Float(f64),
+    /// A TOML number lexeme emitted verbatim (teptris-rs#127): the
+    /// exact numeric passthrough for arbitrary-precision integers and
+    /// `BigDecimal` spellings (`"900719925474099312345678901234567890"`,
+    /// `"0.15e1"`). Parsing never produces it; [`dump`], [`dump_with`]
+    /// and [`Writer`] emit the lexeme after validating it against the
+    /// TOML 1.0 number grammar (an invalid lexeme is
+    /// `TEPTRIS_ERR_ARG`).
+    RawNumber(String),
     Boolean(bool),
     Datetime(Datetime),
     Array(Vec<Value>),
@@ -91,23 +99,59 @@ pub enum StringStyle {
     Basic,
 }
 
-/// Options for [`dump_with`] and [`Document::to_toml_string_with`].
+/// How emitted TOML spells floats (teptris-rs#127).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FloatStyle {
+    /// Canonical shortest TOML notation (the default): fixed notation
+    /// when compact, otherwise scientific without a sign or zero
+    /// padding (`1e15`, `1e-05`).
+    #[default]
+    Terse,
+    /// Ruby `Float#inspect` spelling (toml-rb's Float rule): fixed
+    /// notation for decimal exponents -4..14 with `.0` on integral
+    /// values (`100000000000000.0`, `0.0001`), the digits split when
+    /// the decimal point falls inside them (`1600979497362037.2`),
+    /// otherwise `d.ddde±NN` with a signed two-or-more-digit exponent
+    /// (`1.0e+15`, `1.5e-05`); `nan`/`inf`/`-inf` for non-finite
+    /// values.
+    Ruby,
+}
+
+/// Options for [`dump_with`], [`Document::to_toml_string_with`] and
+/// [`Writer::with_options`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EmitOptions {
     /// How string values and quoted keys are spelled (default:
     /// [`StringStyle::Literal`]).
     pub string_style: StringStyle,
+    /// How floats are spelled (default: [`FloatStyle::Terse`]).
+    pub float_style: FloatStyle,
 }
 
 impl EmitOptions {
+    /// The Ruby toml-rb output preset: [`StringStyle::Basic`]
+    /// double-quoted strings/keys with toml-rb's escapes and
+    /// [`FloatStyle::Ruby`] `Float#inspect` floats.
+    pub fn toml_rb() -> EmitOptions {
+        EmitOptions {
+            string_style: StringStyle::Basic,
+            float_style: FloatStyle::Ruby,
+        }
+    }
+
     fn to_c(self) -> ffi::teptris_emit_options {
-        let style = match self.string_style {
+        let string_style = match self.string_style {
             StringStyle::Literal => ffi::TEPTRIS_STRING_STYLE_LITERAL,
             StringStyle::Basic => ffi::TEPTRIS_STRING_STYLE_BASIC,
         };
+        let float_style = match self.float_style {
+            FloatStyle::Terse => ffi::TEPTRIS_FLOAT_STYLE_TERSE,
+            FloatStyle::Ruby => ffi::TEPTRIS_FLOAT_STYLE_RUBY,
+        };
         ffi::teptris_emit_options {
-            string_style: style,
-            _reserved: [0; 3],
+            string_style,
+            float_style,
+            _reserved: [0; 2],
         }
     }
 }
@@ -187,6 +231,13 @@ impl Value {
     pub fn as_float(&self) -> Option<f64> {
         match self {
             Value::Float(f) => Some(*f),
+            _ => None,
+        }
+    }
+    /// The lexeme of a [`Value::RawNumber`].
+    pub fn as_raw_number(&self) -> Option<&str> {
+        match self {
+            Value::RawNumber(s) => Some(s),
             _ => None,
         }
     }
@@ -417,6 +468,46 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Error from a streaming [`Writer`]: the engine rejected the operation
+/// stream or an argument, or the sink failed to accept written bytes.
+#[derive(Debug)]
+pub enum WriterError {
+    /// The engine rejected the op stream or an argument (status code).
+    Engine(Error),
+    /// Writing to or flushing the sink failed.
+    Io(std::io::Error),
+}
+
+impl fmt::Display for WriterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WriterError::Engine(e) => write!(f, "{e}"),
+            WriterError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for WriterError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            WriterError::Engine(e) => Some(e),
+            WriterError::Io(e) => Some(e),
+        }
+    }
+}
+
+impl From<Error> for WriterError {
+    fn from(e: Error) -> Self {
+        WriterError::Engine(e)
+    }
+}
+
+impl From<std::io::Error> for WriterError {
+    fn from(e: std::io::Error) -> Self {
+        WriterError::Io(e)
+    }
+}
+
 fn check(status: i32) -> Result<(), Error> {
     if status == ffi::TEPTRIS_OK {
         Ok(())
@@ -567,7 +658,8 @@ impl Document {
 
     /// Canonical TOML with explicit emit options — e.g.
     /// `EmitOptions { string_style: StringStyle::Basic }` for Ruby
-    /// `toml-rb` quoting.
+    /// `toml-rb` quoting or `EmitOptions::toml_rb()` for toml-rb
+    /// quoting plus `Float#inspect` float spelling.
     pub fn to_toml_string_with(&self, opts: &EmitOptions) -> Result<String, Error> {
         let c = opts.to_c();
         unsafe {
@@ -1117,6 +1209,10 @@ const W_BEGIN_INLINE_TABLE: u8 = 0x0B;
 const W_CLOSE: u8 = 0x0C;
 const W_EMPTY_TABLE: u8 = 0x0D;
 const W_EMPTY_ARRAY: u8 = 0x0E;
+/// Raw number lexeme (engine 0.3.45, teptris#289): u32 len + bytes,
+/// validated by the engine against the TOML 1.0 number grammar and
+/// emitted verbatim.
+const W_RAW: u8 = 0x10;
 
 struct OpBuf {
     p: Vec<u8>,
@@ -1182,6 +1278,22 @@ impl OpBuf {
                     self.p.set_len(l + 9);
                 }
             }
+            Value::RawNumber(s) => {
+                let b = s.as_bytes();
+                self.p.reserve(5 + b.len());
+                unsafe {
+                    let l = self.p.len();
+                    let dst = self.p.as_mut_ptr().add(l);
+                    *dst = W_RAW;
+                    std::ptr::copy_nonoverlapping(
+                        (b.len() as u32).to_le_bytes().as_ptr(),
+                        dst.add(1),
+                        4,
+                    );
+                    std::ptr::copy_nonoverlapping(b.as_ptr(), dst.add(5), b.len());
+                    self.p.set_len(l + 5 + b.len());
+                }
+            }
             Value::Boolean(b) => self.p.push(if *b { W_TRUE } else { W_FALSE }),
             Value::Datetime(d) => {
                 let kind: u8 = match d.kind {
@@ -1227,14 +1339,40 @@ impl OpBuf {
     }
 }
 
-fn enc_scalar(b: &mut OpBuf, key: Option<&str>, v: &Value) -> bool {
+/// The op-stream primitives the shared Value walk drives: the fused
+/// dump encodes into one [`OpBuf`]; the streaming [`Writer`] appends to
+/// its flushable op buffer and pumps it to the sink as it fills. One
+/// walk, two sinks — the byte stream (and so the TOML output) is the
+/// same for both.
+trait OpSink {
+    fn op_byte(&mut self, c: u8);
+    fn op_key(&mut self, k: &str);
+    fn op_scalar(&mut self, v: &Value) -> bool;
+}
+
+impl OpSink for OpBuf {
+    #[inline]
+    fn op_byte(&mut self, c: u8) {
+        OpBuf::byte(self, c)
+    }
+    #[inline]
+    fn op_key(&mut self, k: &str) {
+        OpBuf::key(self, k)
+    }
+    #[inline]
+    fn op_scalar(&mut self, v: &Value) -> bool {
+        OpBuf::scalar(self, v)
+    }
+}
+
+fn enc_scalar<S: OpSink>(b: &mut S, key: Option<&str>, v: &Value) -> bool {
     if let Some(k) = key {
         if k.len() > 255 {
             return false;
         }
-        b.key(k);
+        b.op_key(k);
     }
-    b.scalar(v)
+    b.op_scalar(v)
 }
 
 /// A section-level array becomes `[[..]]` when its first element is a
@@ -1245,62 +1383,62 @@ fn is_aot(items: &[Value]) -> bool {
 
 /// Inline territory (inside an inline array or table): everything
 /// stays inline, insertion order.
-fn enc_inline_value(b: &mut OpBuf, v: &Value) -> bool {
+fn enc_inline_value<S: OpSink>(b: &mut S, v: &Value) -> bool {
     match v {
         Value::Table(t) => {
             if t.is_empty() {
-                b.byte(W_EMPTY_TABLE);
+                b.op_byte(W_EMPTY_TABLE);
                 return true;
             }
-            b.byte(W_BEGIN_INLINE_TABLE);
+            b.op_byte(W_BEGIN_INLINE_TABLE);
             for (k, v) in t.iter() {
                 if k.len() > 255 {
                     return false;
                 }
-                b.key(k);
+                b.op_key(k);
                 if !enc_inline_value(b, v) {
                     return false;
                 }
             }
-            b.byte(W_CLOSE);
+            b.op_byte(W_CLOSE);
             true
         }
         Value::Array(items) => {
             if items.is_empty() {
-                b.byte(W_EMPTY_ARRAY);
+                b.op_byte(W_EMPTY_ARRAY);
                 return true;
             }
-            b.byte(W_BEGIN_ARRAY);
+            b.op_byte(W_BEGIN_ARRAY);
             for el in items {
                 if !enc_inline_value(b, el) {
                     return false;
                 }
             }
-            b.byte(W_CLOSE);
+            b.op_byte(W_CLOSE);
             true
         }
-        other => b.scalar(other),
+        other => b.op_scalar(other),
     }
 }
 
-fn enc_inline_array(b: &mut OpBuf, items: &[Value]) -> bool {
+fn enc_inline_array<S: OpSink>(b: &mut S, items: &[Value]) -> bool {
     if items.is_empty() {
-        b.byte(W_EMPTY_ARRAY);
+        b.op_byte(W_EMPTY_ARRAY);
         return true;
     }
-    b.byte(W_BEGIN_ARRAY);
+    b.op_byte(W_BEGIN_ARRAY);
     for el in items {
         if !enc_inline_value(b, el) {
             return false;
         }
     }
-    b.byte(W_CLOSE);
+    b.op_byte(W_CLOSE);
     true
 }
 
 /// Pass 1 (non-section entries, insertion order): scalars and inline
 /// arrays. Tables and sections are pass 2.
-fn enc_table_scalars(b: &mut OpBuf, t: &Table, has_members: &mut bool) -> bool {
+fn enc_table_scalars<S: OpSink>(b: &mut S, t: &Table, has_members: &mut bool) -> bool {
     for (k, v) in t.iter() {
         match v {
             Value::Table(_) => *has_members = true,
@@ -1312,7 +1450,7 @@ fn enc_table_scalars(b: &mut OpBuf, t: &Table, has_members: &mut bool) -> bool {
                 if k.len() > 255 {
                     return false;
                 }
-                b.key(k);
+                b.op_key(k);
                 if !enc_inline_array(b, items) {
                     return false;
                 }
@@ -1328,20 +1466,20 @@ fn enc_table_scalars(b: &mut OpBuf, t: &Table, has_members: &mut bool) -> bool {
 }
 
 /// Pass 2 (sections, insertion order): tables and arrays of tables.
-fn enc_table_members(b: &mut OpBuf, t: &Table) -> bool {
+fn enc_table_members<S: OpSink>(b: &mut S, t: &Table) -> bool {
     for (k, v) in t.iter() {
         match v {
             Value::Table(t2) => {
                 if k.len() > 255 {
                     return false;
                 }
-                b.key(k);
-                b.byte(W_BEGIN_TABLE);
+                b.op_key(k);
+                b.op_byte(W_BEGIN_TABLE);
                 let mut hm = false;
                 if !enc_table_scalars(b, t2, &mut hm) || (hm && !enc_table_members(b, t2)) {
                     return false;
                 }
-                b.byte(W_CLOSE);
+                b.op_byte(W_CLOSE);
             }
             Value::Array(items) if is_aot(items) => {
                 if !items.iter().all(|x| matches!(x, Value::Table(_))) {
@@ -1350,19 +1488,19 @@ fn enc_table_members(b: &mut OpBuf, t: &Table) -> bool {
                 if k.len() > 255 {
                     return false;
                 }
-                b.key(k);
-                b.byte(W_BEGIN_AOT);
+                b.op_key(k);
+                b.op_byte(W_BEGIN_AOT);
                 for el in items {
                     if let Value::Table(t2) = el {
-                        b.byte(W_BEGIN_TABLE);
+                        b.op_byte(W_BEGIN_TABLE);
                         let mut hm = false;
                         if !enc_table_scalars(b, t2, &mut hm) || (hm && !enc_table_members(b, t2)) {
                             return false;
                         }
-                        b.byte(W_CLOSE);
+                        b.op_byte(W_CLOSE);
                     }
                 }
-                b.byte(W_CLOSE);
+                b.op_byte(W_CLOSE);
             }
             _ => {}
         }
@@ -1463,15 +1601,542 @@ pub fn dump(v: &Value) -> Result<String, Error> {
 
 /// Emit a [`Value`] as TOML with explicit emit options — e.g.
 /// `EmitOptions { string_style: StringStyle::Basic }` for Ruby
-/// `toml-rb`'s basic double-quoted strings. Same fused writer path as
-/// [`dump`]; keys over the op grammar's 255-byte cap fall back to the
-/// builder path.
+/// `toml-rb`'s basic double-quoted strings, `FloatStyle::Ruby` for
+/// `Float#inspect` floats, or `EmitOptions::toml_rb()` for both. Same
+/// fused writer path as [`dump`]; keys over the op grammar's 255-byte
+/// cap fall back to the builder path (which cannot carry
+/// [`Value::RawNumber`] and refuses it with `TEPTRIS_ERR_ARG`).
 pub fn dump_with(v: &Value, opts: &EmitOptions) -> Result<String, Error> {
     if let Some(r) = dump_fused(v, opts) {
         return r;
     }
     let doc = build(v)?;
     doc.to_toml_string_with(opts)
+}
+
+/// Flush threshold for the streaming writer's op buffer.
+const WRITER_CHUNK: usize = 16 * 1024;
+
+/// Append one `KEY` op.
+#[inline]
+fn push_key_op(p: &mut Vec<u8>, k: &str) {
+    let kb = k.as_bytes();
+    p.reserve(2 + kb.len());
+    p.push(W_KEY);
+    p.push(kb.len() as u8);
+    p.extend_from_slice(kb);
+}
+
+/// Append a u32-length-prefixed op (`STRING` / `RAW-NUMBER`).
+#[inline]
+fn push_span_op(p: &mut Vec<u8>, op: u8, b: &[u8]) {
+    p.reserve(5 + b.len());
+    p.push(op);
+    p.extend_from_slice(&(b.len() as u32).to_le_bytes());
+    p.extend_from_slice(b);
+}
+
+/// Append one `DATETIME` op (kind, year, fields, nanoseconds, offset).
+fn push_datetime_op(p: &mut Vec<u8>, d: &Datetime) {
+    let kind: u8 = match d.kind {
+        DatetimeKind::Offset => ffi::TEPTRIS_DATETIME_OFFSET as u8,
+        DatetimeKind::LocalDateTime => ffi::TEPTRIS_DATETIME_LOCAL as u8,
+        DatetimeKind::Date => ffi::TEPTRIS_DATE_LOCAL as u8,
+        DatetimeKind::Time => ffi::TEPTRIS_TIME_LOCAL as u8,
+    };
+    p.reserve(27);
+    p.push(W_DATETIME);
+    p.push(kind);
+    p.extend_from_slice(&(d.year as i64).to_le_bytes());
+    p.push(d.month);
+    p.push(d.day);
+    p.push(d.hour);
+    p.push(d.minute);
+    p.push(d.second);
+    p.extend_from_slice(&d.nanosecond.to_le_bytes());
+    p.extend_from_slice(&(d.offset_seconds.unwrap_or(0) as i64).to_le_bytes());
+}
+
+/// Append one scalar op into a plain op buffer — the [`Writer`] twin of
+/// [`OpBuf::scalar`]. Returns false for containers.
+fn encode_scalar_into(p: &mut Vec<u8>, v: &Value) -> bool {
+    match v {
+        Value::String(s) => push_span_op(p, W_STRING, s.as_bytes()),
+        Value::RawNumber(s) => push_span_op(p, W_RAW, s.as_bytes()),
+        Value::Integer(i) => {
+            p.reserve(9);
+            p.push(W_INT);
+            p.extend_from_slice(&i.to_le_bytes());
+        }
+        Value::Float(f) => {
+            p.reserve(9);
+            p.push(W_FLOAT);
+            p.extend_from_slice(&f.to_le_bytes());
+        }
+        Value::Boolean(b) => p.push(if *b { W_TRUE } else { W_FALSE }),
+        Value::Datetime(d) => push_datetime_op(p, d),
+        _ => return false,
+    }
+    true
+}
+
+/// Streaming TOML writer (teptris-rs#127): an op-stream in, TOML text
+/// out to any [`std::io::Write`] sink. For the same [`EmitOptions`] the
+/// bytes are identical to [`dump_with`]; the writer feeds its op buffer
+/// to the engine and drains the engine's output to the sink as the
+/// buffer fills, so a large document is never held in memory whole.
+///
+/// Drive it either way:
+/// * [`Writer::write_table`] / [`Writer::write_value`] stream a whole
+///   [`Value`] tree with the serializer's own traversal (scalars and
+///   inline arrays first, then nested tables and arrays of tables as
+///   sections);
+/// * the granular methods mirror the engine writer's op grammar:
+///   [`Writer::key`] + [`Writer::string`] / [`Writer::integer`] /
+///   [`Writer::float`] / [`Writer::boolean`] / [`Writer::datetime`] /
+///   [`Writer::raw_number`] / [`Writer::value`], sections through
+///   [`Writer::begin_table`] / [`Writer::end_table`],
+///   [`Writer::begin_array_of_tables`] with
+///   [`Writer::begin_table_element`] / [`Writer::end_table_element`]
+///   and [`Writer::end_array_of_tables`], and inline values through
+///   [`Writer::begin_array`] / [`Writer::end_array`] and
+///   [`Writer::begin_inline_table`] / [`Writer::end_inline_table`].
+///
+/// As in the engine writer's contract, within one table every scalar
+/// value must be emitted before any nested table or array of tables; a
+/// value after a sub-table header is `TEPTRIS_ERR_STATE`. Call
+/// [`Writer::finish`] to flush the tail, check that every container was
+/// closed and return the sink.
+///
+/// ```
+/// use teptris::{EmitOptions, Value, Writer};
+/// let mut w = Writer::with_options(Vec::new(), &EmitOptions::toml_rb()).unwrap();
+/// w.begin_table("server").unwrap();
+/// w.key("host").unwrap();
+/// w.string("localhost").unwrap();
+/// w.key("ratio").unwrap();
+/// w.float(1e15).unwrap();
+/// w.end_table().unwrap();
+/// let bytes = w.finish().unwrap();
+/// assert_eq!(
+///     String::from_utf8(bytes).unwrap(),
+///     "[server]\nhost = \"localhost\"\nratio = 1.0e+15\n"
+/// );
+/// ```
+pub struct Writer<W: std::io::Write> {
+    sink: Option<W>,
+    raw: *mut ffi::teptris_writer,
+    ops: Vec<u8>,
+    /// Op-buffer flush threshold (`WRITER_CHUNK`; unit tests override
+    /// it to exercise chunk boundaries at every op).
+    chunk: usize,
+    flushes: u64,
+    /// First failure, kept until a method surfaces it; after that the
+    /// writer stays poisoned with `TEPTRIS_ERR_STATE`.
+    err: Option<WriterError>,
+}
+
+impl<W: std::io::Write> Writer<W> {
+    /// Create a streaming writer over `sink` with the default emit
+    /// options (canonical TOML).
+    pub fn new(sink: W) -> Result<Writer<W>, Error> {
+        Writer::with_options(sink, &EmitOptions::default())
+    }
+
+    /// Create a streaming writer over `sink` with explicit emit
+    /// options — e.g. `EmitOptions::toml_rb()` for Ruby toml-rb quoting
+    /// and float spelling.
+    pub fn with_options(sink: W, opts: &EmitOptions) -> Result<Writer<W>, Error> {
+        Writer::with_chunk(sink, opts, WRITER_CHUNK)
+    }
+
+    fn with_chunk(sink: W, opts: &EmitOptions, chunk: usize) -> Result<Writer<W>, Error> {
+        let c = opts.to_c();
+        let raw = unsafe { ffi::teptris_writer_new_ex(&c) };
+        if raw.is_null() {
+            return Err(Error(ffi::TEPTRIS_ERR_ALLOC));
+        }
+        Ok(Writer {
+            sink: Some(sink),
+            raw,
+            ops: Vec::with_capacity(1024),
+            chunk: chunk.max(1),
+            flushes: 0,
+            err: None,
+        })
+    }
+
+    /// Surface a stored failure. The first call returns the real
+    /// error; every later call reports the engine's sticky
+    /// `TEPTRIS_ERR_STATE`.
+    fn take_err(&mut self) -> Result<(), WriterError> {
+        match self.err.take() {
+            Some(e) => {
+                self.err = Some(WriterError::Engine(Error(ffi::TEPTRIS_ERR_STATE)));
+                Err(e)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Feed the buffered ops to the engine, drain its output and write
+    /// it to the sink; a failure is stored in `err`.
+    fn pump(&mut self) {
+        if self.err.is_some() || self.ops.is_empty() {
+            return;
+        }
+        self.flushes += 1;
+        let st = unsafe { ffi::teptris_writer_feed(self.raw, self.ops.as_ptr(), self.ops.len()) };
+        self.ops.clear();
+        if st != ffi::TEPTRIS_OK {
+            self.err = Some(WriterError::Engine(Error(st)));
+            return;
+        }
+        let mut buf: *mut c_char = std::ptr::null_mut();
+        let mut len: usize = 0;
+        let st = unsafe { ffi::teptris_writer_drain(self.raw, &mut buf, &mut len) };
+        if st != ffi::TEPTRIS_OK {
+            if !buf.is_null() {
+                unsafe { libc_free(buf as *mut std::os::raw::c_void) };
+            }
+            self.err = Some(WriterError::Engine(Error(st)));
+            return;
+        }
+        if buf.is_null() || len == 0 {
+            if !buf.is_null() {
+                unsafe { libc_free(buf as *mut std::os::raw::c_void) };
+            }
+            return;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(buf as *const u8, len) };
+        let res = self
+            .sink
+            .as_mut()
+            .expect("sink present until finish")
+            .write_all(bytes);
+        unsafe { libc_free(buf as *mut std::os::raw::c_void) };
+        if let Err(e) = res {
+            self.err = Some(WriterError::Io(e));
+        }
+    }
+
+    #[inline]
+    fn maybe_pump(&mut self) {
+        if self.ops.len() >= self.chunk {
+            self.pump();
+        }
+    }
+
+    /// Finish an encoded stretch `[mark, …)`: surface a stored failure
+    /// first; on an encoding refusal (`false`: a key over the op
+    /// grammar's 255-byte cap) roll the ops back when nothing was
+    /// flushed yet, or poison the stream when it cannot be rolled back.
+    fn finish_enc(&mut self, mark: usize, flushes: u64, ok: bool) -> Result<(), WriterError> {
+        if let Some(e) = self.err.take() {
+            self.err = Some(WriterError::Engine(Error(ffi::TEPTRIS_ERR_STATE)));
+            return Err(e);
+        }
+        if ok {
+            return Ok(());
+        }
+        if self.flushes == flushes {
+            self.ops.truncate(mark);
+            return Err(WriterError::Engine(Error(ffi::TEPTRIS_ERR_ARG)));
+        }
+        self.err = Some(WriterError::Engine(Error(ffi::TEPTRIS_ERR_STATE)));
+        Err(WriterError::Engine(Error(ffi::TEPTRIS_ERR_ARG)))
+    }
+
+    #[inline]
+    fn op_key_checked(&mut self, key: &str) -> Result<(), WriterError> {
+        if key.len() > 255 {
+            return Err(WriterError::Engine(Error(ffi::TEPTRIS_ERR_ARG)));
+        }
+        push_key_op(&mut self.ops, key);
+        self.maybe_pump();
+        Ok(())
+    }
+
+    #[inline]
+    fn close_op(&mut self) -> Result<(), WriterError> {
+        self.take_err()?;
+        self.ops.push(W_CLOSE);
+        self.maybe_pump();
+        self.take_err()
+    }
+
+    /// Set the pending key for the next value or section header. A key
+    /// longer than 255 bytes (the op grammar's cap) is
+    /// `TEPTRIS_ERR_ARG`.
+    pub fn key(&mut self, key: &str) -> Result<(), WriterError> {
+        self.take_err()?;
+        self.op_key_checked(key)?;
+        self.take_err()
+    }
+
+    /// Emit a string value for the pending key / current array element.
+    pub fn string(&mut self, value: &str) -> Result<(), WriterError> {
+        self.take_err()?;
+        push_span_op(&mut self.ops, W_STRING, value.as_bytes());
+        self.maybe_pump();
+        self.take_err()
+    }
+
+    /// Emit an integer value.
+    pub fn integer(&mut self, value: i64) -> Result<(), WriterError> {
+        self.take_err()?;
+        self.ops.reserve(9);
+        self.ops.push(W_INT);
+        self.ops.extend_from_slice(&value.to_le_bytes());
+        self.maybe_pump();
+        self.take_err()
+    }
+
+    /// Emit a float value, spelled per the writer's [`FloatStyle`].
+    pub fn float(&mut self, value: f64) -> Result<(), WriterError> {
+        self.take_err()?;
+        self.ops.reserve(9);
+        self.ops.push(W_FLOAT);
+        self.ops.extend_from_slice(&value.to_le_bytes());
+        self.maybe_pump();
+        self.take_err()
+    }
+
+    /// Emit a boolean value.
+    pub fn boolean(&mut self, value: bool) -> Result<(), WriterError> {
+        self.take_err()?;
+        self.ops.push(if value { W_TRUE } else { W_FALSE });
+        self.maybe_pump();
+        self.take_err()
+    }
+
+    /// Emit a datetime value (offset / local date-time / local date /
+    /// local time per `value.kind`).
+    pub fn datetime(&mut self, value: &Datetime) -> Result<(), WriterError> {
+        self.take_err()?;
+        push_datetime_op(&mut self.ops, value);
+        self.maybe_pump();
+        self.take_err()
+    }
+
+    /// Emit a TOML number lexeme verbatim — the exact numeric
+    /// passthrough (`Value::RawNumber` on the writer). The engine
+    /// validates the lexeme against the TOML 1.0 number grammar when
+    /// the buffered ops are fed, so an invalid lexeme is
+    /// `TEPTRIS_ERR_ARG` from [`Writer::flush`] or [`Writer::finish`].
+    pub fn raw_number(&mut self, lexeme: &str) -> Result<(), WriterError> {
+        self.take_err()?;
+        push_span_op(&mut self.ops, W_RAW, lexeme.as_bytes());
+        self.maybe_pump();
+        self.take_err()
+    }
+
+    /// Emit a whole [`Value`] in value position: a scalar (including
+    /// [`Value::RawNumber`]), an inline array or an inline table.
+    pub fn value(&mut self, value: &Value) -> Result<(), WriterError> {
+        self.take_err()?;
+        let mark = self.ops.len();
+        let flushes = self.flushes;
+        let ok = enc_inline_value(self, value);
+        self.finish_enc(mark, flushes, ok)
+    }
+
+    /// Open a `[key]` table section. The enclosing table's scalars must
+    /// already be emitted; the section's entries follow until
+    /// [`Writer::end_table`].
+    pub fn begin_table(&mut self, key: &str) -> Result<(), WriterError> {
+        self.take_err()?;
+        self.op_key_checked(key)?;
+        self.ops.push(W_BEGIN_TABLE);
+        self.maybe_pump();
+        self.take_err()
+    }
+
+    /// Close the innermost table section (or array-of-tables element).
+    pub fn end_table(&mut self) -> Result<(), WriterError> {
+        self.close_op()
+    }
+
+    /// Open a `[[key]]` array-of-tables section; each element is opened
+    /// with [`Writer::begin_table_element`] and closed with
+    /// [`Writer::end_table`] (or [`Writer::end_table_element`]); the
+    /// array itself is closed with [`Writer::end_array_of_tables`].
+    pub fn begin_array_of_tables(&mut self, key: &str) -> Result<(), WriterError> {
+        self.take_err()?;
+        self.op_key_checked(key)?;
+        self.ops.push(W_BEGIN_AOT);
+        self.maybe_pump();
+        self.take_err()
+    }
+
+    /// Open one `[[key]]` element of the innermost array of tables.
+    pub fn begin_table_element(&mut self) -> Result<(), WriterError> {
+        self.take_err()?;
+        self.ops.push(W_BEGIN_TABLE);
+        self.maybe_pump();
+        self.take_err()
+    }
+
+    /// Close one array-of-tables element (the same op as
+    /// [`Writer::end_table`]).
+    pub fn end_table_element(&mut self) -> Result<(), WriterError> {
+        self.close_op()
+    }
+
+    /// Close the innermost array of tables.
+    pub fn end_array_of_tables(&mut self) -> Result<(), WriterError> {
+        self.close_op()
+    }
+
+    /// Open an inline array value `[` — for the pending key, or as an
+    /// element of the enclosing array. Elements are emitted with the
+    /// scalar methods / [`Writer::value`]; close with
+    /// [`Writer::end_array`].
+    pub fn begin_array(&mut self) -> Result<(), WriterError> {
+        self.take_err()?;
+        self.ops.push(W_BEGIN_ARRAY);
+        self.maybe_pump();
+        self.take_err()
+    }
+
+    /// Close the innermost inline array.
+    pub fn end_array(&mut self) -> Result<(), WriterError> {
+        self.close_op()
+    }
+
+    /// Open an inline table value `{` — for the pending key, or as an
+    /// element of the enclosing array. Members are emitted as
+    /// [`Writer::key`] + value; close with [`Writer::end_inline_table`].
+    pub fn begin_inline_table(&mut self) -> Result<(), WriterError> {
+        self.take_err()?;
+        self.ops.push(W_BEGIN_INLINE_TABLE);
+        self.maybe_pump();
+        self.take_err()
+    }
+
+    /// Close the innermost inline table.
+    pub fn end_inline_table(&mut self) -> Result<(), WriterError> {
+        self.close_op()
+    }
+
+    /// Stream a table's contents at the current position (normally the
+    /// document root) with the serializer's own traversal: scalar
+    /// values and inline arrays first, then nested tables and arrays
+    /// of tables as sections. For the same options the output is
+    /// byte-identical to [`dump_with`]; the op buffer flushes to the
+    /// sink as it fills. A key over the op grammar's 255-byte cap is
+    /// `TEPTRIS_ERR_ARG` (the op is rolled back when nothing was fed
+    /// yet; [`dump_with`] instead falls back to the DOM builder path,
+    /// which has no such cap).
+    pub fn write_table(&mut self, table: &Table) -> Result<(), WriterError> {
+        self.take_err()?;
+        let mark = self.ops.len();
+        let flushes = self.flushes;
+        let mut hm = false;
+        let ok = enc_table_scalars(self, table, &mut hm) && (!hm || enc_table_members(self, table));
+        self.finish_enc(mark, flushes, ok)
+    }
+
+    /// Stream a root [`Value`]: a [`Value::Table`] through
+    /// [`Writer::write_table`], any other value as one inline value in
+    /// value position (the engine rejects a keyless root value with
+    /// `TEPTRIS_ERR_ARG`, matching [`dump`]).
+    pub fn write_value(&mut self, value: &Value) -> Result<(), WriterError> {
+        match value {
+            Value::Table(t) => self.write_table(t),
+            other => self.value(other),
+        }
+    }
+
+    /// Feed the buffered ops to the engine and write its output so far
+    /// to the sink. Does not end the document.
+    pub fn flush(&mut self) -> Result<(), WriterError> {
+        self.take_err()?;
+        self.pump();
+        self.take_err()
+    }
+
+    /// End the document: flush the buffered ops, verify that every
+    /// container was closed, write the tail and flush the sink, then
+    /// return it.
+    pub fn finish(mut self) -> Result<W, WriterError> {
+        self.take_err()?;
+        self.ops.push(W_END);
+        self.pump();
+        self.take_err()?;
+        let mut buf: *mut c_char = std::ptr::null_mut();
+        let mut len: usize = 0;
+        let st = unsafe { ffi::teptris_writer_finish(self.raw, &mut buf, &mut len) };
+        if st != ffi::TEPTRIS_OK {
+            if !buf.is_null() {
+                unsafe { libc_free(buf as *mut std::os::raw::c_void) };
+            }
+            return Err(WriterError::Engine(Error(st)));
+        }
+        if !buf.is_null() {
+            let res = if len > 0 {
+                let bytes = unsafe { std::slice::from_raw_parts(buf as *const u8, len) };
+                self.sink
+                    .as_mut()
+                    .expect("sink present until finish")
+                    .write_all(bytes)
+            } else {
+                Ok(())
+            };
+            unsafe { libc_free(buf as *mut std::os::raw::c_void) };
+            res.map_err(WriterError::Io)?;
+        }
+        let mut sink = self.sink.take().expect("sink present until finish");
+        sink.flush().map_err(WriterError::Io)?;
+        Ok(sink)
+    }
+}
+
+impl<W: std::io::Write> Drop for Writer<W> {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe { ffi::teptris_writer_free(self.raw) };
+            self.raw = std::ptr::null_mut();
+        }
+    }
+}
+
+impl<W: std::io::Write> OpSink for Writer<W> {
+    #[inline]
+    fn op_byte(&mut self, c: u8) {
+        if self.err.is_some() {
+            return;
+        }
+        self.ops.push(c);
+        if self.ops.len() >= self.chunk {
+            self.pump();
+        }
+    }
+    #[inline]
+    fn op_key(&mut self, k: &str) {
+        if self.err.is_some() {
+            return;
+        }
+        push_key_op(&mut self.ops, k);
+        if self.ops.len() >= self.chunk {
+            self.pump();
+        }
+    }
+    #[inline]
+    fn op_scalar(&mut self, v: &Value) -> bool {
+        if self.err.is_some() {
+            /* poisoned mid-walk: keep the walk quiet; finish_enc
+             * surfaces the stored error */
+            return true;
+        }
+        if !encode_scalar_into(&mut self.ops, v) {
+            return false;
+        }
+        if self.ops.len() >= self.chunk {
+            self.pump();
+        }
+        true
+    }
 }
 
 /// Emit a [`Value`] as the toml-test conformance JSON (tagged values).
@@ -1551,6 +2216,9 @@ unsafe fn build_value(
         )),
         Value::Integer(i) => check(ffi::teptris_builder_put_integer(b, kp, kl, *i)),
         Value::Float(f) => check(ffi::teptris_builder_put_float(b, kp, kl, *f)),
+        // The DOM builder has no raw-number node: RawNumber rides the
+        // fused op-stream writer only (see Value::RawNumber).
+        Value::RawNumber(_) => Err(Error(ffi::TEPTRIS_ERR_ARG)),
         Value::Boolean(b2) => check(ffi::teptris_builder_put_boolean(b, kp, kl, *b2)),
         Value::Datetime(dt) => {
             let mut cdt: ffi::teptris_datetime = std::mem::zeroed();
@@ -1625,6 +2293,110 @@ mod tests {
         match doc.emit_preserving() {
             Err(e) => assert_eq!(e.0, ffi::TEPTRIS_ERR_STATE),
             Ok(_) => panic!("expected ERR_STATE"),
+        }
+    }
+
+    /// A tree touching every op kind: scalars, raw numbers, Ruby-style
+    /// floats, inline arrays/tables, sections, arrays of tables, empty
+    /// containers and a quoted key.
+    fn rich_value() -> Value {
+        let dt = Value::Datetime(Datetime {
+            kind: DatetimeKind::Offset,
+            year: 2024,
+            month: 1,
+            day: 1,
+            hour: 12,
+            minute: 0,
+            second: 0,
+            nanosecond: 500_000_000,
+            offset_seconds: Some(8 * 3600),
+        });
+        let row = |n: &str| {
+            Value::Table(Table::from_entries(vec![(
+                "n".to_string(),
+                Value::String(n.to_string()),
+            )]))
+        };
+        Value::Table(Table::from_entries(vec![
+            (
+                "title".to_string(),
+                Value::String("a \"quoted\" line\nwith\ttabs".to_string()),
+            ),
+            ("ratio".to_string(), Value::Float(1e15)),
+            ("tiny".to_string(), Value::Float(1e-5)),
+            ("neg_zero".to_string(), Value::Float(-0.0)),
+            (
+                "big".to_string(),
+                Value::RawNumber("900719925474099312345678901234567890".to_string()),
+            ),
+            ("dec".to_string(), Value::RawNumber("0.15e1".to_string())),
+            ("flag".to_string(), Value::Boolean(true)),
+            ("when".to_string(), dt),
+            (
+                "arr".to_string(),
+                Value::Array(vec![
+                    Value::Integer(1),
+                    Value::Float(2.5e-7),
+                    Value::String("x".to_string()),
+                    Value::Array(vec![]),
+                    Value::Table(Table::from_entries(vec![(
+                        "k".to_string(),
+                        Value::String("v".to_string()),
+                    )])),
+                ]),
+            ),
+            ("empty_table".to_string(), Value::Table(Table::default())),
+            (
+                "names".to_string(),
+                Value::Array(vec![
+                    row("first"),
+                    Value::Table(Table::from_entries(vec![
+                        ("n".to_string(), Value::String("second".to_string())),
+                        ("raw".to_string(), Value::RawNumber("0.12345e3".to_string())),
+                    ])),
+                ]),
+            ),
+            (
+                "nested".to_string(),
+                Value::Table(Table::from_entries(vec![
+                    ("x".to_string(), Value::Integer(7)),
+                    (
+                        "deep".to_string(),
+                        Value::Table(Table::from_entries(vec![
+                            ("y".to_string(), Value::Float(1e100)),
+                            ("z".to_string(), Value::String("last".to_string())),
+                        ])),
+                    ),
+                ])),
+            ),
+            (
+                "weird key".to_string(),
+                Value::String("quoted key".to_string()),
+            ),
+        ]))
+    }
+
+    #[test]
+    fn writer_chunk_boundaries_match_dump_with() {
+        let v = rich_value();
+        for opts in [EmitOptions::default(), EmitOptions::toml_rb()] {
+            let expected = dump_with(&v, &opts).unwrap();
+            for chunk in [1usize, 2, 3, 5, 8, 13, 64, 4096] {
+                let mut w = Writer::with_chunk(Vec::new(), &opts, chunk).unwrap();
+                w.write_value(&v).unwrap();
+                let out = w.finish().unwrap();
+                assert_eq!(
+                    String::from_utf8(out).unwrap(),
+                    expected,
+                    "chunk threshold {chunk}"
+                );
+            }
+            // an explicit flush mid-stream must not change the bytes
+            let mut w = Writer::with_chunk(Vec::new(), &opts, 7).unwrap();
+            w.write_value(&v).unwrap();
+            w.flush().unwrap();
+            let out = w.finish().unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), expected);
         }
     }
 }
