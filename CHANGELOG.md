@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Streaming Writer, Value::RawNumber and FloatStyle::Ruby ([#127](https://github.com/leptris/teptris-rs/pull/127))
+
+
+### Other
+
+- Engine 0.3.45 rides - crate 0.4.13
+
+
 ### Fixed
 
 - Engine_repo is leptris/teptris, not teptris/teptris
