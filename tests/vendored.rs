@@ -28,12 +28,12 @@ fn engine_rev_agrees_with_the_linked_engine_version() {
 
 #[test]
 fn engine_version_is_the_pinned_release() {
-    assert_eq!(teptris::engine_version(), "0.3.44");
+    assert_eq!(teptris::engine_version(), "0.3.45");
     #[cfg(feature = "vendored")]
     assert!(
         teptris::ENGINE_REV
             .expect("vendored builds report ENGINE_REV")
-            .starts_with("refs/tags/v0.3.44 "),
-        "the vendored snapshot is the v0.3.44 release"
+            .starts_with("refs/tags/v0.3.45 "),
+        "the vendored snapshot is the v0.3.45 release"
     );
 }

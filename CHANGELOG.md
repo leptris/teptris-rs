@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Engine 0.3.45 rides (crate 0.4.13; the pin and the vendored snapshot move together) - the streaming-writer / emit wave (teptris#289, teptris-rs#127): RAW-NUMBER writer op, writer output drain and Ruby Float#inspect float style
 - Streaming TOML writer, exact numeric passthrough and Ruby float spelling (#127, engine teptris#289): `Value::RawNumber(String)` emits a validated TOML number lexeme verbatim (big integers, `BigDecimal` lexemes); `FloatStyle::Ruby` spells floats as Ruby `Float#inspect`; `EmitOptions { string_style, float_style }` with the `EmitOptions::toml_rb()` preset; `Writer<W: io::Write>` streams TOML to any sink with a granular op-grammar API (key/scalar/table/AoT/inline) and `write_table`/`write_value` Value streaming, byte-identical to `dump_with`; `WriterError`; `benches/writer_tier.rs`
 - Engine 0.3.44 rides (crate 0.4.12; the pin and the vendored snapshot move together) - the small-document wave (teptris#284): arena first-block sizing for small documents and inline writer frames
 - Engine 0.3.43 rides (crate 0.4.11; the pin and the vendored snapshot move together) - the fuzz-lane fixes (teptris#271 diagnostics error-position cursor, teptris#274 CST emit entry index) are in this tag
