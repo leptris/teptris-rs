@@ -177,7 +177,7 @@ fn the_taplo_parity_surface_rides_engine_v0_3_21() {
 }
 
 #[test]
-fn the_sota_surface_rides_engine_v0_3_22() {
+fn the_schema_surface_rides_engine_v0_3_22() {
     // unevaluatedProperties with the cousin rule
     let cousin =
         Schema::compile(r#"{"allOf":[{"properties":{"a":{}}},{"unevaluatedProperties":false}]}"#)
