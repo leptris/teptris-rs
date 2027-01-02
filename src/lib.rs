@@ -25,6 +25,48 @@
 
 mod ffi;
 
+// teptris#288: the wasm32 shim's malloc/free/realloc route through
+// these wrappers over std::alloc. Two growing allocators in one module
+// (rustc's dlmalloc + a C-side freelist) would both start at
+// __heap_base and corrupt each other, so the C side shares Rust's.
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+#[no_mangle]
+pub extern "C" fn teptris_rust_alloc(size: usize, align: usize) -> *mut u8 {
+    unsafe {
+        std::alloc::alloc(std::alloc::Layout::from_size_align(size, align).unwrap_unchecked())
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+#[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // C allocator hook: the caller owns ptr's validity
+pub extern "C" fn teptris_rust_dealloc(ptr: *mut u8, size: usize, align: usize) {
+    unsafe {
+        std::alloc::dealloc(
+            ptr,
+            std::alloc::Layout::from_size_align(size, align).unwrap_unchecked(),
+        )
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "wasm"))]
+#[no_mangle]
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // C allocator hook: the caller owns ptr's validity
+pub extern "C" fn teptris_rust_realloc(
+    ptr: *mut u8,
+    old_size: usize,
+    align: usize,
+    new_size: usize,
+) -> *mut u8 {
+    unsafe {
+        std::alloc::realloc(
+            ptr,
+            std::alloc::Layout::from_size_align(old_size, align).unwrap_unchecked(),
+            new_size,
+        )
+    }
+}
+
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::os::raw::c_char;
@@ -2269,12 +2311,13 @@ pub fn engine_version() -> &'static str {
 /// in `vendor/teptris/ENGINE_REF` (teptris-rs#99) — e.g.
 /// `refs/tags/v0.3.42 (fbefd9c…)` for the pinned release plus commit.
 ///
-/// `Some` only under the `vendored` feature: without it the crate
-/// links whatever libteptris the build machine provides
-/// (`TEPTRIS_LIB_PATH` or the system search path), and the build
-/// script honestly reports that it does not know the revision.
-/// Cross-check it against [`engine_version()`] — the vendored snapshot
-/// and the compiled engine must always agree (pinned by build.rs).
+/// `Some` under the `vendored` feature and under `wasm` on wasm32
+/// (both compile the snapshot). Without either, the crate links
+/// whatever libteptris the build machine provides (`TEPTRIS_LIB_PATH`
+/// or the system search path), and the build script honestly reports
+/// that it does not know the revision. Cross-check it against
+/// [`engine_version()`] — the snapshot and the compiled engine must
+/// always agree (pinned by build.rs).
 pub const ENGINE_REV: Option<&'static str> = option_env!("TEPTRIS_ENGINE_REV");
 
 #[cfg(test)]

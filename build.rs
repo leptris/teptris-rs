@@ -11,13 +11,29 @@
 //!      directory containing it. CI sets this after building the C
 //!      library from source.
 //!   3. Fallback: system linker search (`-lteptris`).
+//!
+//! wasm32-unknown-unknown with the `wasm` feature (teptris#288)
+//! compiles the engine snapshot + its freestanding libc shim into the
+//! crate from `vendor/teptris/` (engine v0.3.46+ carries `wasm/shim/`).
 
 use std::env;
-#[cfg(feature = "vendored")]
+#[cfg(any(feature = "vendored", feature = "wasm"))]
 use std::fs;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    // The wasm feature is target-gated: only a wasm32 target compiles
+    // the snapshot's freestanding build; on native targets it is inert
+    // and the normal resolution below applies.
+    #[cfg(feature = "wasm")]
+    {
+        if env::var_os("CARGO_FEATURE_WASM").is_some()
+            && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32")
+        {
+            build_wasm();
+            return;
+        }
+    }
     // cfg(feature) works in build scripts: cargo passes the feature
     // cfgs to build.rs compilation, so the cc machinery (and the
     // optional cc build-dependency) exists only under vendored.
@@ -169,7 +185,7 @@ fn build_vendored() {
 
 /// Per-file `rerun-if-changed` over the snapshot — the whole tree is
 /// build input; a refresh (any file) reruns this script.
-#[cfg(feature = "vendored")]
+#[cfg(any(feature = "vendored", feature = "wasm"))]
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir)
         .expect("vendored snapshot readable")
@@ -186,7 +202,7 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// The `(ref, commit)` pair from ENGINE_REF — comment lines skipped;
 /// the file is two tagged lines (`ref …` / `commit …`).
-#[cfg(feature = "vendored")]
+#[cfg(any(feature = "vendored", feature = "wasm"))]
 fn engine_ref(snap: &Path) -> (String, String) {
     let text = fs::read_to_string(snap.join("ENGINE_REF")).expect("vendor/teptris/ENGINE_REF");
     let mut tag = None;
@@ -212,7 +228,7 @@ fn engine_ref(snap: &Path) -> (String, String) {
 /// The `project(teptris VERSION X.Y.Z)` line — the engine's versioning
 /// single source of truth (the build.rs tag cross-check pins the
 /// snapshot to it).
-#[cfg(feature = "vendored")]
+#[cfg(any(feature = "vendored", feature = "wasm"))]
 fn project_version(cmake: &Path) -> (u32, u32, u32) {
     let text = fs::read_to_string(cmake).expect("snapshot CMakeLists.txt");
     let mut ver = None;
@@ -246,7 +262,7 @@ fn project_version(cmake: &Path) -> (u32, u32, u32) {
 /// Every TU the snapshot's `src/CMakeLists.txt` puts on TEPTRIS_SOURCES
 /// (`set(TEPTRIS_SOURCES …)` plus any `list(APPEND TEPTRIS_SOURCES …)`
 /// addition).
-#[cfg(feature = "vendored")]
+#[cfg(any(feature = "vendored", feature = "wasm"))]
 fn cmake_sources(cmake: &Path) -> Vec<PathBuf> {
     let text = fs::read_to_string(cmake).expect("snapshot src/CMakeLists.txt");
     // Comment-stripped token stream over the whole file; the calls are
@@ -292,7 +308,7 @@ fn cmake_sources(cmake: &Path) -> Vec<PathBuf> {
     srcs
 }
 
-#[cfg(feature = "vendored")]
+#[cfg(any(feature = "vendored", feature = "wasm"))]
 fn add_source(srcs: &mut Vec<PathBuf>, tok: &str) {
     assert!(
         !tok.contains('$'),
@@ -301,4 +317,93 @@ fn add_source(srcs: &mut Vec<PathBuf>, tok: &str) {
     if tok.ends_with(".c") && !srcs.contains(&PathBuf::from(tok)) {
         srcs.push(PathBuf::from(tok));
     }
+}
+
+/// teptris#288: compile the engine snapshot + its freestanding libc
+/// shim INTO the crate for wasm32-unknown-unknown (no OS libc, no
+/// libteptris). The shim routes malloc/free/realloc through the
+/// teptris_rust_alloc/dealloc/realloc wrappers in src/lib.rs
+/// (std::alloc) so one allocator serves the whole module; every shim
+/// symbol is weak, so linking next to leptris's wasm shim in one
+/// module resolves to the strong leptris definitions.
+#[cfg(feature = "wasm")]
+fn build_wasm() {
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let snap = manifest.join("vendor").join("teptris");
+    let shim = snap.join("wasm").join("shim");
+    assert!(
+        snap.join("src").is_dir()
+            && snap.join("ENGINE_REF").is_file()
+            && shim.join("shim.c").is_file(),
+        "vendored engine snapshot missing under {} — the wasm feature compiles the checked-in snapshot (engine v0.3.46+ carries wasm/shim); it never fetches",
+        snap.display()
+    );
+    let mut inputs = Vec::new();
+    collect_files(&snap, &mut inputs);
+    for f in &inputs {
+        println!("cargo:rerun-if-changed={}", f.display());
+    }
+    let (tag, commit) = engine_ref(&snap);
+    println!("cargo:rustc-env=TEPTRIS_ENGINE_REV={tag} ({commit})");
+    let version = project_version(&snap.join("CMakeLists.txt"));
+    let expected_tag = format!("refs/tags/v{}.{}.{}", version.0, version.1, version.2);
+    assert!(
+        tag == expected_tag,
+        "ENGINE_REF ({tag}) and the snapshot's CMakeLists project(VERSION) ({expected_tag}) disagree — refresh the snapshot as ONE unit"
+    );
+
+    let sources = cmake_sources(&snap.join("src/CMakeLists.txt"));
+    for anchor in [
+        "teptris/api.c",
+        "teptris/parse/parser.c",
+        "teptris/emit/emitter.c",
+    ] {
+        assert!(
+            sources.iter().any(|s| s == Path::new(anchor)),
+            "parsed source list lost the anchor {anchor} — the CMake parser regressed"
+        );
+    }
+
+    // Host gcc cannot emit wasm; rustc's sysroot ships a clang that can.
+    let clang_default = env::var_os("CC_wasm32_unknown_unknown").is_none();
+
+    let mut engine = cc::Build::new();
+    engine.target("wasm32-unknown-unknown");
+    if clang_default {
+        engine.compiler("clang");
+    }
+    engine.opt_level(2);
+    engine.std("c99");
+    // wasm32 has no 128-bit multiply and a freestanding link carries no
+    // compiler-rt (__multi3/__lshrti3): ryu's portable 64-bit path is
+    // the same correctly-rounded algorithm without uint128_t.
+    engine.define("RYU_ONLY_64_BIT_OPS", None);
+    // The shim's headers first: on this target the engine's
+    // <string.h>/<stdio.h>/<stdlib.h>/... are the freestanding ones.
+    engine.include(&shim);
+    engine.include(snap.join("src/include"));
+    engine.include(snap.join("src"));
+    for f in &sources {
+        engine.file(snap.join("src").join(f));
+    }
+    // Engine archive first, then the libc archive: the engine's
+    // undefined libc symbols pull the shim object in.
+    engine.compile("teptris_wasm");
+
+    let mut libc = cc::Build::new();
+    libc.target("wasm32-unknown-unknown");
+    if clang_default {
+        libc.compiler("clang");
+    }
+    libc.opt_level(2);
+    // Keep clang from folding the shim's own memcpy/memset loops into
+    // calls to themselves.
+    libc.flag("-fno-builtin");
+    // malloc/free/realloc route through teptris_rust_alloc/dealloc/
+    // realloc in src/lib.rs (over std::alloc): one allocator for the
+    // whole module.
+    libc.define("TEPTRIS_SHIM_RUST_ALLOC", None);
+    libc.include(&shim);
+    libc.file(shim.join("shim.c"));
+    libc.compile("teptris_wasm_shim");
 }

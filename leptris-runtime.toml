@@ -7,8 +7,8 @@
 # drift between them.
 
 engine_repo = "leptris/teptris"
-engine_version = "0.3.45"
-package_version = "0.4.13"
+engine_version = "0.3.46"
+package_version = "0.4.14"
 runtime = "rust"
 
 [rust]
