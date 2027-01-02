@@ -57,8 +57,8 @@ cargo add teptris --features vendored
 ----
 
 The snapshot is the engine repository's own tree (`src/`, the top-level
-`CMakeLists.txt`, `LICENSE.md`), exported with `git archive` at the
-release recorded in `vendor/teptris/ENGINE_REF`; the build script
+`CMakeLists.txt`, `LICENSE.md`, `wasm/`), exported with `git archive` at
+the release recorded in `vendor/teptris/ENGINE_REF`; the build script
 reports it as `teptris::ENGINE_REV` (e.g. `refs/tags/v0.3.42
 (fbefd9c…)`) and cross-checks the tag against the snapshot's
 `project(VERSION)`. The engine's own files stay the single source of
@@ -69,8 +69,8 @@ snapshot refreshes as ONE unit:
 [source,sh]
 ----
 # in the engine checkout, at the release tag to vendor:
-git archive <ref> src CMakeLists.txt LICENSE.md | tar -x -C /tmp/snap
-# in teptris-rs: replace vendor/teptris/{src,CMakeLists.txt,LICENSE.md}
+git archive <ref> src CMakeLists.txt LICENSE.md wasm | tar -x -C /tmp/snap
+# in teptris-rs: replace vendor/teptris/{src,CMakeLists.txt,LICENSE.md,wasm}
 #   with /tmp/snap's contents, then update ENGINE_REF:
 #     ref    refs/tags/<ref>
 #     commit <git rev-parse <ref>^{commit}>
@@ -80,6 +80,43 @@ cargo build --features vendored && cargo test --features vendored
 `vendored` is OFF by default: the default build links the installed
 engine dynamically (the CI-tested path). When the feature is on it
 takes precedence — `TEPTRIS_LIB_PATH` is ignored.
+
+[[wasm]]
+=== Freestanding wasm32 (`wasm` feature)
+
+For `wasm32-unknown-unknown` (no OS libc, no installed engine), the
+opt-in `wasm` feature compiles the snapshot's freestanding build into
+the crate: the engine TUs plus `wasm/shim/` inside the snapshot, a
+self-contained libc shim with allocation over wasm linear memory.
+
+[source,sh]
+----
+cargo add teptris --features wasm --target wasm32-unknown-unknown
+# or in Cargo.toml: teptris = { version = "0.4", features = ["wasm"] }
+----
+
+* Every external shim definition is **weak**, so the crate links next
+  to leptris's wasm shim in one module (the canon-rs bundle) without
+  duplicate `strcmp`/`memcpy`/`malloc`/… symbols: wasm-ld picks the
+  strong definition over the weak one in either archive order. Linked
+  alone, the weak definitions serve.
+* `malloc`/`free`/`realloc` route through `teptris_rust_alloc`/
+  `teptris_rust_dealloc`/`teptris_rust_realloc` (defined in `lib.rs`
+  over `std::alloc`), so the C side shares Rust's allocator instead of
+  growing a second heap from `__heap_base`.
+* The build needs a clang with a wasm32 target (the rustc sysroot's
+  clang is used when `CC_wasm32_unknown_unknown` is unset) and an `ar`
+  that writes wasm archives: GNU ar on Linux, or `llvm-ar` on macOS
+  (`AR_wasm32_unknown_unknown=llvm-ar` — Apple's cctools ar writes BSD
+  archives wasm-ld cannot read).
+* On native targets the feature is inert: the normal link resolution
+  above applies.
+* `build.rs` reports the snapshot revision as `teptris::ENGINE_REV`
+  (same cross-check against the snapshot's `project(VERSION)` as
+  `vendored`).
+
+Engine conformance through the wasm build (probe kit + toml-test
+runner) lives in the engine repository's `wasm/README.md`.
 
 == Surface
 
