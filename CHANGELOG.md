@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Freestanding wasm32 feature + engine 0.3.46 rides (crate 0.4.14)
+
+
 ### Fixed
 
 - Engine_repo is leptris/teptris, not teptris/teptris
